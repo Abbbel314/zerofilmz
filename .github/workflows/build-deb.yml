@@ -1,0 +1,50 @@
+name: Build arm64 deb
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          dpkg-deb --version | head -1
+          python3 --version
+
+      - name: Build deb
+        run: |
+          chmod +x build-deb.sh
+          ./build-deb.sh
+
+      - name: Verify and checksum
+        run: |
+          ls -lh dist
+          deb="$(ls dist/*.deb | head -1)"
+          dpkg-deb -I "$deb"
+          sha256sum "$deb" > "$deb.sha256"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zerofilmz-deb
+          path: |
+            dist/*.deb
+            dist/*.sha256
+          if-no-files-found: error
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.deb
+            dist/*.sha256

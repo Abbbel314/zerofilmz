@@ -1,0 +1,84 @@
+#!/bin/bash
+# zerofilmz-deb-install —— 给 zerofilmz 用的 .deb 侧载小工具（需要 root）
+#
+# 由 /etc/sudoers.d/zerofilmz 授权普通用户免密调用。
+# 只接受「调用者自己 home 下 .cache/zerofilmz/install/ 里的普通文件」，
+# 别的路径一律拒绝 —— 否则这个脚本就成了万能 root 执行器。
+#
+#   zerofilmz-deb-install <deb 绝对路径>
+#
+# 成功输出一行 "OK <包名> <版本>"；失败输出 "ERR ..." 并返回非 0。
+# 依赖缺失时会尝试 apt-get -f install 补一次（需要能连 apt 源）。
+
+set -u
+# postinst 里偶尔会问话，非交互装包一路 yes 默认
+export DEBIAN_FRONTEND=noninteractive
+
+die() { echo "ERR $*"; exit 1; }
+
+[ "$(id -u)" = "0" ] || die "需要 root 权限"
+[ $# -eq 1 ] || die "用法：zerofilmz-deb-install <deb 绝对路径>"
+
+SRC="$1"
+[[ "$SRC" = /* ]] || die "必须是绝对路径"
+[[ "$SRC" == *".."* ]] && die "路径不能含 .."
+[ -L "$SRC" ] && die "不接受符号链接"
+
+# 只允许普通用户经 sudo 调用（root 自己装包不需要走这里）
+CALLER_UID="${SUDO_UID:-0}"
+[ "$CALLER_UID" != "0" ] || die "只能由普通用户经 sudo 调用"
+
+CHOME="$(getent passwd "$CALLER_UID" | cut -d: -f6)"
+[ -n "${CHOME:-}" ] || die "找不到调用者的 home 目录"
+ALLOWED="$CHOME/.cache/zerofilmz/install/"
+
+REAL="$(readlink -f -- "$SRC" 2>/dev/null)" || die "文件不存在"
+case "$REAL" in
+    "$ALLOWED"*) ;;
+    *) die "只接受 $ALLOWED 下的安装包" ;;
+esac
+
+[ -f "$REAL" ] || die "不是普通文件"
+[ "$(stat -c %u -- "$REAL")" = "$CALLER_UID" ] || die "安装包不属于调用者"
+[[ "$REAL" == *.deb ]] || die "后缀必须是 .deb"
+
+SIZE=$(stat -c %s -- "$REAL")
+[ "$SIZE" -ge 100 ] || die "文件太小，不像 deb 包"
+[ "$SIZE" -le 524288000 ] || die "包太大（上限 500MB）"
+
+# ---------------------------------------------------------------- 包校验
+
+PKG=$(dpkg-deb -f "$REAL" Package 2>/dev/null) || die "不是合法的 .deb 包"
+VER=$(dpkg-deb -f "$REAL" Version 2>/dev/null)
+ARCH=$(dpkg-deb -f "$REAL" Architecture 2>/dev/null)
+[ -n "${PKG:-}" ] || die "包里没有 Package 字段"
+case "${ARCH:-}" in
+    arm64|all) ;;
+    *) die "架构是 ${ARCH:-未知}，设备只认 arm64/all" ;;
+esac
+
+# ---------------------------------------------------------------- 安装
+
+TMPD=$(mktemp -d /tmp/zerofilmz-deb.XXXXXX) || die "无法创建临时目录"
+trap 'rm -rf "$TMPD"' EXIT
+
+if ! dpkg -i "$REAL" >"$TMPD/dpkg.log" 2>&1; then
+    # 多半是缺依赖：补一次（离线会失败，不影响下面的判断）
+    DEBIAN_FRONTEND=noninteractive timeout 240 apt-get -f install -y \
+        >"$TMPD/apt.log" 2>&1 || true
+    dpkg -i "$REAL" >"$TMPD/dpkg2.log" 2>&1 || true
+fi
+
+STATE="$(dpkg -s "$PKG" 2>/dev/null | awk -F': ' '/^Status:/{print $2}')"
+case "$STATE" in
+    *"install ok installed"*)
+        echo "OK $PKG $VER"
+        exit 0
+        ;;
+esac
+
+WHY="$(grep -hE "dependency problems|not installed|conflict|错误|error" \
+        "$TMPD"/dpkg*.log 2>/dev/null | head -1)"
+[ -n "${WHY:-}" ] || WHY="dpkg 执行失败（状态：${STATE:-未知}）"
+echo "ERR ${PKG}：$(printf '%s' "$WHY" | cut -c1-110)"
+exit 1

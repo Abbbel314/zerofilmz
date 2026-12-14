@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""无设备冒烟测试：在电脑上把整条交互链路跑一遍，任何异常直接抛出。
+
+    python smoke.py
+
+会覆盖：进入目录 / 返回上级 / 排序 / 菜单 / 重命名 / 新建文件夹 / 删除确认 /
+预览图片 / 打开文本 / 下载 / 切换存储位置 / 帮助，逐帧渲染。
+"""
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from PIL import Image
+
+from fm import app as appmod
+from fm import config as cfgmod
+from fm import display, keys, media, render
+
+DEMO = os.path.join(HERE, ".demo")
+
+
+def build(cfg):
+    R = render.Renderer(cfg)
+    a = appmod.App(cfg, R, display.NullDisplay(), keys.ScriptedReader([]))
+    return a
+
+
+def frames(a, keys_seq):
+    out = []
+    for k in keys_seq:
+        a.handle(k)
+        out.append(a.render())
+    return out
+
+
+def main():
+    if not os.path.isdir(os.path.join(DEMO, "nas", "video")):
+        import preview
+        preview.make_demo()
+        preview.make_cfg()
+
+    # 在临时副本上折腾，别污染 .demo
+    work = tempfile.mkdtemp(prefix="cpzfm-")
+    src = os.path.join(DEMO, "nas")
+    dst = os.path.join(work, "nas")
+    shutil.copytree(src, dst)
+
+    cfg = cfgmod.load()
+    cfg["_fixed_time"] = "20:41"
+    cfg["roots"] = [
+        {"name": "视频", "path": os.path.join(dst, "video")},
+        {"name": "照片", "path": os.path.join(dst, "pictures")},
+        {"name": "本机", "path": work},
+    ]
+    cfg["download_dir"] = os.path.join(work, "Download")
+
+    a = build(cfg)
+    assert a.mode == "browse" and a.entries, "首屏没有内容"
+
+    # 长按 ESC 3 秒退出（任何页面都生效）
+    a.handle("esc_hold")
+    assert not a.running, "长按 ESC 应该退出"
+    a.running = True
+
+    # 菜单里的「回到主页」按钮：切回第一个存储位置（设备上 = /home/abbbel）
+    a.switch_root(1)
+    a.open_menu()
+    assert a.menu_items[0][0] == "回到主页", "菜单第一项应该是回到主页"
+    a.menu_idx = 0
+    a.handle("enter")
+    assert a.mode == "browse" and a.root_idx == 0, "菜单回主页失败"
+
+    for img in frames(a, ["down", "down", "up", "enter", "esc", "esc"]):
+        assert img.size == (320, 170)
+
+    # 排序
+    a.cycle_sort(); a.cycle_sort(); a.cycle_sort()
+    assert a.sort_mode == "name"
+
+    # 预览第一张图
+    a.switch_root(1)
+    a.enter_dir(os.path.join(DEMO, "nas", "pictures", "2024 胶片", "徕卡M6"))
+    a.cursor = 0
+    a.open_current()
+    assert a.mode == "viewer", a.mode
+    a.handle("right"); a.handle("left")
+    a.render()
+    a.handle("esc")
+
+    # 文本
+    a.enter_dir(os.path.join(DEMO, "nas", "pictures", "2024 胶片"))
+    for i, e in enumerate(a.entries):
+        if e.kind == "text":
+            a.cursor = i
+            break
+    a.open_current()
+    assert a.mode == "text", a.mode
+    frames(a, ["down", "down", "pagedown", "end", "home", "esc"])
+
+    # 菜单 + 重命名 + 新建 + 删除确认
+    a.switch_root(0)
+    a.open_menu()
+    a.render()
+    a.handle("esc")
+    a.cursor = 0
+    name = a.current().name
+    a.ask_input("重命名", name, lambda v: a.do_rename(v + "_x"))
+    a.handle("backspace"); a.handle("enter")
+    renamed = [e.name for e in a.entries if e.name.endswith("_x")]
+    assert renamed, "重命名失败"
+    a.do_rename(name)
+    assert os.path.exists(os.path.join(a.path, name)), "重命名没有还原"
+
+    a.ask_input("新建文件夹", "smoke-test", lambda v: a.do_mkdir(v))
+    a.handle("enter")
+    assert os.path.isdir(os.path.join(a.path, "smoke-test"))
+    for i, e in enumerate(a.entries):
+        if e.name == "smoke-test":
+            a.cursor = i
+            break
+    a.ask("删除确认", ["x"], ["取消", "删除"], lambda ok: a.do_delete() if ok else None)
+    a.dialog_idx = 1
+    a.handle("enter")
+    assert not os.path.exists(os.path.join(a.path, "smoke-test")), "删除失败"
+
+    # 下载
+    for i, e in enumerate(a.entries):
+        if e.kind == "video":
+            a.cursor = i
+            break
+    a.download()
+    assert os.path.isdir(cfg["download_dir"])
+
+    # 音频播放（没有播放器时应该优雅退回列表）
+    wav_dir = os.path.join(work, "audio")
+    os.makedirs(wav_dir, exist_ok=True)
+    import struct
+    import wave
+    for i in range(2):
+        with wave.open(os.path.join(wav_dir, "tone%d.wav" % i), "w") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            for n in range(8000 * 4):        # 4 秒，留足时间测暂停
+                w.writeframes(struct.pack("<h", int(2000 * __import__("math").sin(n / 8.0))))
+    cfg["audio_mute"] = True
+    a.cfg["audio_mute"] = True
+    a.enter_dir(wav_dir)
+    a.cursor = 0
+    a.open_current()
+    if a.media.available:
+        assert a.mode == "audio", "应该进入音频界面，实际 " + a.mode
+        a.render()
+
+        # 暂停：按 6 之后播放位置必须冻住
+        a.handle("6")
+        assert a.media.paused, "按 6 之后没有进入暂停状态"
+        p1 = a.media.position()
+        time.sleep(0.9)
+        p2 = a.media.position()
+        assert abs(p2 - p1) < 0.3, "暂停后进度还在走：%.2f -> %.2f" % (p1, p2)
+        a.render()                        # 暂停徽标
+
+        # 继续：位置要重新前进
+        a.handle("6")
+        assert not a.media.paused, "再按 6 应该恢复播放"
+        time.sleep(0.8)
+        assert a.media.position() > p2 + 0.3, "恢复后进度没有前进"
+
+        a.handle("5")          # 下一首
+        assert a.mode == "audio"
+        a.handle("esc")        # 回列表，后台继续
+        assert a.mode == "browse"
+        assert a.media.playing(), "返回列表后应该继续播"
+        a.handle("8")          # 菜单里应该有「正在播放」（第 2 项，第 1 项是回主页）
+        assert a.menu_items[1][0] == "正在播放"
+        a.menu_idx = 1
+        a.handle("enter")
+        assert a.mode == "audio"
+        a.handle("8")          # 停止
+        assert not a.media.playing()
+    else:
+        assert a.mode == "browse", "没播放器时应该回到列表"
+
+    # 视频：没有播放器时走信息卡，不崩
+    a.play_video(os.path.join(wav_dir, "tone0.wav"))
+    assert a.mode in ("browse", "info")
+
+    # SMB 连接管理（挂载动作打桩，只验证配置与界面流转）
+    import fm.smb as smbmod
+    old_conf, old_file = smbmod.CONF_DIR, smbmod.SHARES_FILE
+    smbmod.CONF_DIR = os.path.join(work, "smbconf")
+    smbmod.SHARES_FILE = os.path.join(smbmod.CONF_DIR, "shares.json")
+    old_mount, old_umount, old_mounted = smbmod.mount, smbmod.umount, smbmod.is_mounted
+
+    state = {"mounted": False}
+    smbmod.mount = lambda sh, timeout=30: (state.update(mounted=True) or (True, "已连接"))
+    smbmod.umount = lambda sh, timeout=20: (state.update(mounted=False) or (True, "已断开"))
+    smbmod.is_mounted = lambda p: state["mounted"]
+
+    smb_root = os.path.join(work, "nas", "testshare")
+    os.makedirs(smb_root, exist_ok=True)
+    with open(os.path.join(smb_root, "hello.txt"), "w", encoding="utf-8") as f:
+        f.write("smb ok\n")
+
+    # 四种协议的表单校验
+    M = lambda **kw: dict({"type": "smb", "host": "h", "path": "p", "user": "u"}, **kw)
+    assert smbmod.validate(M(host="")), "空地址应报错"
+    assert smbmod.validate(M(host="a b")), "地址含空格应报错"
+    assert smbmod.validate(M(path="")), "SMB 空共享名应报错"
+    assert smbmod.validate(M(user="")), "SMB 空用户应报错"
+    assert smbmod.validate(M(host="nas.local", path="My Files", user="a_b-c")) == "", \
+        "合法 SMB 应通过"
+
+    # NFS：路径必须以 / 开头，不需要用户名
+    assert smbmod.validate(M(type="nfs", path="volume1/video", user="")), "NFS 相对路径应报错"
+    assert smbmod.validate(M(type="nfs", path="/volume1/video", user="")) == "", \
+        "NFS 绝对路径且无账号应通过"
+    assert smbmod.validate(M(type="nfs", path="/v", version="5")), "NFS 版本只能是 3/4"
+
+    # FTP / 群晖：端口范围
+    assert smbmod.validate(M(type="ftp", port=99999)), "端口越界应报错"
+    assert smbmod.validate(M(type="ftp", port=21)) == "", "FTP 合法端口应通过"
+    assert smbmod.validate(M(type="syno", port=5006, user="abb")) == "", "群晖应通过"
+
+    # 字段列表按类型不同
+    assert len(smbmod.fields_of("smb")) == 5
+    assert len(smbmod.fields_of("nfs")) == 4
+    assert len(smbmod.fields_of("ftp")) == 6
+    assert len(smbmod.fields_of("syno")) == 7
+
+    a.open_smb()
+    assert a.mode == "smb", "菜单进网络共享应为 smb 模式"
+    a.render()
+    a.handle("8")                       # 新建 → 先选协议
+    assert a.mode == "smbtype", "按 8 应先选协议类型"
+    assert smbmod.TYPE_ORDER[a.type_cursor] == "smb"
+    a.handle("4")                       # 选 SMB
+    assert a.mode == "smbform", "选类型后应进表单"
+    assert len(a.form_share) and a.form_share["type"] == "smb"
+
+    # 新建时光标默认落在「地址」上（名称可留空，别让人卡在第一行）
+    assert a.smb_fields()[a.form_field][0] == "host", "新建表单应默认聚焦地址"
+
+    # 表单里直接敲字就该进输入框（以前只有 Enter/4/6 有反应，打字完全没反馈）
+    a.handle("1")
+    assert a.mode == "input", "表单里敲字符应直接进输入框"
+    assert a.input_text == "1", "首字符没带进输入框"
+    a.input_text = ""
+    # 输入框必须能敲 / : @ —— NFS 导出路径必须 / 开头，群晖账号常带 @
+    for ch in "/volume1/video":
+        a.handle(ch)
+    assert a.input_text == "/volume1/video", "路径里的 / 敲不进去，NFS 根本没法建"
+    a.input_text = ""
+    a.handle("esc")
+    assert a.mode == "smbform"
+    a.handle("backspace")                # 清空当前字段
+    assert a.form_share["host"] == ""
+
+    a.form_share.update({"host": "192.168.1.9", "path": "video", "user": "tester",
+                         "password": "secret", "mountpoint": smb_root})
+    a.render()
+    a.handle("8")                       # 保存并连接
+    assert state["mounted"], "保存后应该发起连接"
+    assert a.mode == "browse", "连上后应跳到该目录，实际 " + a.mode
+
+    import json
+    saved = json.load(open(smbmod.SHARES_FILE, encoding="utf-8"))
+    assert len(saved) == 1 and saved[0]["host"] == "192.168.1.9", "配置没落盘"
+    assert saved[0]["password"] == "secret", "密码没存下来"
+
+    # 已挂载的连接要出现在「存储位置」里
+    a.sync_smb_roots()
+    assert any(r.get("_smb") for r in a.roots), "挂载后应并入存储位置"
+    a.open_roots()
+    a.render()
+    a.handle("esc")
+
+    # 编辑 → 取消，不改动
+    a.open_smb()
+    assert len(a.shares) == 1
+    a.handle("6")
+    assert a.mode == "smbform"
+    a.handle("esc")
+    assert a.mode == "smb"
+
+    # 其它协议：只保存不连接，验证类型与字段落盘
+    for kind, data in [
+        ("nfs", {"name": "NFS 视频", "host": "192.168.1.9", "path": "/volume1/video"}),
+        ("syno", {"name": "群晖", "host": "syno.local", "path": "home",
+                  "user": "abb", "password": "pw", "port": 5006}),
+    ]:
+        a.open_smb()
+        a.handle("8")
+        idx = smbmod.TYPE_ORDER.index(kind)
+        for _ in range(idx):
+            a.handle("x")
+        a.handle("4")
+        assert a.mode == "smbform" and a.form_share["type"] == kind, "没进 " + kind + " 表单"
+        a.form_share.update(data)
+        a.render()
+        a.handle("7")                    # 只保存
+        assert a.mode == "smb", kind + " 保存后应回列表"
+        assert any(x["type"] == kind for x in a.shares), kind + " 没落盘"
+
+    saved = json.load(open(smbmod.SHARES_FILE, encoding="utf-8"))
+    kinds = sorted(x["type"] for x in saved)
+    assert "nfs" in kinds and "syno" in kinds, "多协议配置没写进文件"
+    nfs_entry = [x for x in saved if x["type"] == "nfs"][0]
+    assert nfs_entry["path"] == "/volume1/video", "NFS 路径写错"
+    assert smbmod.mountpoint_of(nfs_entry).endswith(os.path.join("nas", "NFS 视频")), \
+        "NFS 挂载点应按名称生成"
+
+    # 清掉刚加的两条，避免影响后面的删除断言
+    for kind in ("nfs", "syno"):
+        while any(x["type"] == kind for x in a.shares):
+            i = [x["type"] for x in a.shares].index(kind)
+            a.shares.pop(i)
+    smbmod.save_shares(a.shares)
+    a.smb_cursor = 0
+
+    # 删除（确认框按右键选「删除」）
+    a.handle("7")
+    assert a.mode == "confirm", "删除应先确认"
+    a.handle("right")
+    a.handle("enter")
+    assert a.mode == "smb"
+    assert len(a.shares) == 0, "删除后列表应为空"
+    assert not state["mounted"], "删除时应断开"
+
+    smbmod.mount, smbmod.umount, smbmod.is_mounted = old_mount, old_umount, old_mounted
+    smbmod.CONF_DIR, smbmod.SHARES_FILE = old_conf, old_file
+    a.shares = []
+    a.mode = "browse"
+
+    # 存储位置 / 帮助 / 空目录
+    a.open_roots(); a.handle("down"); a.handle("enter")
+    assert a.root_idx == 1
+    a.mode = "help"; a.render()
+    a.mode = "browse"
+
+    shutil.rmtree(work, ignore_errors=True)
+    print("smoke ok：全部流程通过")
+
+
+if __name__ == "__main__":
+    main()

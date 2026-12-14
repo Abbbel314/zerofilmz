@@ -1,0 +1,12 @@
+.demo/
+__pycache__/
+*.pyc
+*.pyo
+build/
+dist/
+*.deb
+preview/2x/
+preview/sim-shot-*.png
+.sim-download/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ZeroFilmz
+Name[zh_CN]=ZeroFilmz
+Comment=Browse media on your NAS
+Comment[zh_CN]=浏览 NAS 上的媒体文件
+Exec=/usr/bin/zerofilmz
+Icon=share/images/zerofilmz.png
+Terminal=false
+Categories=System;Utility;

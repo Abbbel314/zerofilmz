@@ -1,0 +1,40 @@
+{
+  "app_name": "ZeroFilmz",
+  "package_name": "zerofilmz",
+  "version": "0.1.0",
+  "store": {
+    "summary": "Browse photos, video and music on your NAS, and sideload .deb apps.",
+    "locales": {
+      "zh-CN": {
+        "summary": "在设备上直接浏览 NAS 里的照片、视频、音乐，还能一键侧载 .deb 应用。"
+      }
+    },
+    "icon": "packaging/icon.png",
+    "screenshots": [
+      "assets/images/screenshot01.png",
+      "assets/images/screenshot02.png",
+      "assets/images/screenshot03.png"
+    ],
+    "categories": [
+      "Media",
+      "System"
+    ],
+    "permissions": {
+      "camera": false,
+      "microphone": false,
+      "imu": false,
+      "network": true,
+      "additional_hardware": false,
+      "background_service": false,
+      "external_display": false
+    },
+    "author": {
+      "display_name": "abbbel",
+      "github": "Abbbel314"
+    },
+    "source_repo": "https://github.com/Abbbel314/zerofilmz",
+    "license": "MIT",
+    "share_code": "ZFLM",
+    "description": "ZeroFilmz turns the CardputerZero into a remote control for the media already sitting on your NAS. Point it at an SMB, NFS, FTP or Synology WebDAV share and browse folders straight from the keyboard, without opening a terminal.\n\nPhotos open full screen and flip left and right; large JPEGs are draft-scaled before resizing so a 4000x3000 shot does not exhaust the 512 MB of RAM. Music plays in the background through mpv with a real progress bar, and video hands over to mpv with hardware decoding, returning to the list when playback ends. Text, Markdown, subtitles and code open with UTF-8 and GBK detection.\n\nDownloads copy to a local folder with a progress bar, and any .deb package on the share can be installed in place: ZeroFilmz verifies the package metadata and architecture, then promotes it through a tightly scoped sudo helper, so you can test your own builds on the device without a computer.\n\nEverything is drawn directly to fbdev and read from evdev, no X or Wayland involved, and the layout follows the built-in UI tokens of the system."
+  }
+}

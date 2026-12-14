@@ -1,0 +1,16 @@
+# zerofilmz：允许指定用户免密调用两个受限小工具
+#
+# 这里的 @ZF_USER@ 由 install.sh 在安装时替换成实际用户名（也就是执行
+# sudo ./install.sh 的那个人）。别的账号即使能跑本应用，挂载/装包也会被
+# sudo 拒掉，应用里提示「未授权，请重跑 install.sh」。换人重跑一次即可。
+#
+# zerofilmz-smb-mount   自己会校验所有参数（地址/共享名/用户名白名单、挂载点必须在
+#                  <home>/nas 下），并且只做 mount/umount 两件事。
+# zerofilmz-deb-install 只接受 <home>/.cache/zerofilmz/install/ 下、属主是调用者的
+#                 .deb（再校验包元数据与 arm64 架构），才执行 dpkg -i。
+# 两个都只做一件事，所以这里放开密码是安全的。
+#
+# 装到 /etc/sudoers.d/zerofilmz，权限 0440，属主 root。
+Cmnd_Alias ZF_PHK = /usr/sbin/zerofilmz-smb-mount
+Cmnd_Alias ZF_DEB = /usr/sbin/zerofilmz-deb-install
+@ZF_USER@ ALL=(root) NOPASSWD: ZF_PHK, ZF_DEB

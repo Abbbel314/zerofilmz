@@ -1,0 +1,236 @@
+#!/bin/bash
+# zerofilmz-smb-mount —— 给 zerofilmz 用的网络挂载小工具（需要 root）
+#
+# 名字沿用 smb，但现在已经管三种协议（FTP 走 curlftpfs，不需要 root，不在这里）。
+#
+# 由 /etc/sudoers.d/zerofilmz 授权普通用户免密调用。
+# 所有参数都在这里做白名单校验，防止命令注入；挂载点限制在调用者 home 的 nas 下。
+#
+#   smb    <host> <share> <user> <mountpoint>          密码从 stdin 读
+#   nfs    <host> <export> <mountpoint> <3|4>
+#   webdav <url> <mountpoint> <user>                   密码从 stdin 读
+#   umount <mountpoint>
+#   status <mountpoint>                                已挂载返回 0
+#
+# 成功输出一行 "OK ..."；失败输出 "ERR ..." 并返回非 0。
+
+set -u
+
+die() { echo "ERR $*"; exit 1; }
+
+[ "$(id -u)" = "0" ] || die "需要 root 权限"
+
+# ---------------------------------------------------------------- 校验
+
+valid_host() { [[ "$1" =~ ^[A-Za-z0-9._:-]{1,253}$ ]]; }
+valid_path() { [[ "$1" =~ ^[A-Za-z0-9._\$\@\ /\\-]{1,200}$ ]]; }
+valid_user() { [[ "$1" =~ ^[A-Za-z0-9._@-]{1,64}$ ]]; }
+valid_url()  { [[ "$1" =~ ^https?://[A-Za-z0-9._:/-]{4,300}$ ]]; }
+
+# 挂载点必须是「调用者 home 下的 nas/ 子目录」，且不能含 ..
+check_mountpoint() {
+    local mp="$1"
+    [[ "$mp" =~ ^/[^[:space:]]+$ ]] || die "挂载点不合法"
+    [[ "$mp" == *".."* ]] && die "挂载点不能含 .."
+    local real
+    real=$(readlink -f "$mp" 2>/dev/null) || die "挂载点无法解析"
+
+    local chome
+    chome=$(getent passwd "$(caller_uid)" 2>/dev/null | cut -d: -f6)
+    if [ -n "${chome:-}" ]; then
+        [[ "$real" == "$chome/nas/"* ]] || die "挂载点必须在 $chome/nas 下"
+    else
+        [[ "$real" == /home/*/nas/* || "$real" == /root/nas/* || "$real" == /nas/* ]] \
+            || die "挂载点位置不允许"
+    fi
+    echo "$real"
+}
+
+caller_uid() { echo "${SUDO_UID:-$(id -u)}"; }
+caller_gid() { echo "${SUDO_GID:-$(id -g)}"; }
+
+read_password() {
+    local pass=""
+    IFS= read -r pass || true
+    printf '%s' "${pass%$'\r'}"
+}
+
+# ---------------------------------------------------------------- 动作
+
+do_mount() {
+    local host="$1" share="$2" user="$3" mp="$4"
+
+    valid_host  "$host"  || die "地址格式不对"
+    valid_path  "$share" || die "共享名格式不对"
+    valid_user  "$user"  || die "用户名格式不对"
+    local real
+    real=$(check_mountpoint "$mp") || exit 1
+
+    local pass
+    pass=$(read_password)
+
+    mkdir -p "$real" || die "无法创建挂载点"
+    chown "$(caller_uid):$(caller_gid)" "$real" 2>/dev/null || true
+
+    local cred
+    cred=$(mktemp /tmp/cpz-cred.XXXXXX) || die "无法创建临时文件"
+    chmod 600 "$cred"
+    # shellcheck disable=SC2064
+    trap "rm -f '$cred'" EXIT INT TERM
+
+    {
+        printf 'username=%s\n' "$user"
+        printf 'password=%s\n' "$pass"
+    } > "$cred" || die "写临时凭据失败"
+
+    local opts="credentials=$cred,vers=3.0,iocharset=utf8,nofail"
+    opts="$opts,uid=$(caller_uid),gid=$(caller_gid),file_mode=0644,dir_mode=0755"
+
+    local out
+    if out=$(mount -t cifs "//$host/$share" "$real" -o "$opts" 2>&1); then
+        echo "OK $real"
+        return 0
+    fi
+    die "$(echo "$out" | tr '\n' ' ' | cut -c1-200)"
+}
+
+do_nfs() {
+    local host="$1" export="$2" mp="$3" ver="$4"
+
+    valid_host "$host"   || die "地址格式不对"
+    valid_path "$export" || die "导出路径格式不对"
+    [[ "$export" == /* ]] || die "导出路径要以 / 开头"
+    [[ "$ver" == "3" || "$ver" == "4" ]] || die "版本只能是 3 或 4"
+    local real
+    real=$(check_mountpoint "$mp") || exit 1
+
+    command -v mount.nfs >/dev/null 2>&1 || command -v mount.nfs4 >/dev/null 2>&1 \
+        || die "没装 nfs-common"
+
+    mkdir -p "$real" || die "无法创建挂载点"
+    chown "$(caller_uid):$(caller_gid)" "$real" 2>/dev/null || true
+
+    local opts="ro,noatime,soft,timeo=100,retrans=2,nofail"
+    if [ "$ver" = "3" ]; then
+        opts="vers=3,proto=tcp,nolock,$opts"
+    else
+        opts="vers=4,$opts"
+    fi
+
+    # UDP 不通时 NFSv3 常见，先试 tcp；失败再试一次不加 proto
+    local out
+    if out=$(mount -t nfs -o "$opts" "$host:$export" "$real" 2>&1); then
+        echo "OK $real"
+        return 0
+    fi
+    die "$(echo "$out" | tr '\n' ' ' | cut -c1-200)"
+}
+
+do_webdav() {
+    local url="$1" mp="$2" user="$3"
+
+    valid_url  "$url"  || die "地址格式不对"
+    valid_user "$user" || die "用户名格式不对"
+    local real
+    real=$(check_mountpoint "$mp") || exit 1
+
+    command -v mount.davfs >/dev/null 2>&1 || die "没装 davfs2"
+
+    local pass
+    pass=$(read_password)
+    [[ "$pass" == *'"'* ]] && die "密码不能含双引号"
+
+    mkdir -p "$real" || die "无法创建挂载点"
+    chown "$(caller_uid):$(caller_gid)" "$real" 2>/dev/null || true
+
+    # davfs2 只能从 secrets 文件读密码（不支持 -o password=）
+    local secrets=/etc/davfs2/secrets
+    [ -f "$secrets" ] || { mkdir -p /etc/davfs2; : > "$secrets"; }
+    chmod 600 "$secrets"
+
+    # 同一个 URL 只保留最新一行
+    local tmp
+    tmp=$(mktemp /tmp/cpz-dav.XXXXXX) || die "无法创建临时文件"
+    trap "rm -f '$tmp'" EXIT INT TERM
+    grep -vF "$url " "$secrets" > "$tmp" 2>/dev/null || true
+    printf '%s "%s" "%s"\n' "$url" "$user" "$pass" >> "$tmp"
+    cp "$tmp" "$secrets"
+    chmod 600 "$secrets"
+    rm -f "$tmp"
+
+    local opts="username=$user,uid=$(caller_uid),gid=$(caller_gid),ro"
+    opts="$opts,dir_mode=0755,file_mode=0644,trust_server_cert,use_proxy=no,use_locks=0"
+
+    local out
+    if out=$(mount -t davfs -o "$opts" "$url" "$real" 2>&1); then
+        echo "OK $real"
+        return 0
+    fi
+    die "$(echo "$out" | tr '\n' ' ' | cut -c1-200)"
+}
+
+do_umount() {
+    local mp="$1"
+    local real
+    real=$(check_mountpoint "$mp") || exit 1
+
+    if ! mountpoint -q "$real" 2>/dev/null; then
+        echo "OK 未挂载"
+        return 0
+    fi
+    local out
+    if out=$(umount "$real" 2>&1); then
+        echo "OK 已卸载"
+        return 0
+    fi
+    if out=$(umount -l "$real" 2>&1); then
+        echo "OK 已卸载（lazy）"
+        return 0
+    fi
+    die "$(echo "$out" | tr '\n' ' ' | cut -c1-200)"
+}
+
+do_status() {
+    local real
+    real=$(readlink -f "$1" 2>/dev/null) || die "路径无法解析"
+    if mountpoint -q "$real" 2>/dev/null; then
+        echo "OK mounted"
+    else
+        echo "OK not-mounted"
+        return 1
+    fi
+}
+
+# ---------------------------------------------------------------- 入口
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+    mount)
+        [ $# -eq 4 ] || die "用法：mount <host> <share> <user> <mountpoint>"
+        do_mount "$1" "$2" "$3" "$4"
+        ;;
+    nfs)
+        [ $# -eq 4 ] || die "用法：nfs <host> <export> <mountpoint> <3|4>"
+        do_nfs "$1" "$2" "$3" "$4"
+        ;;
+    webdav)
+        [ $# -eq 3 ] || die "用法：webdav <url> <mountpoint> <user>"
+        do_webdav "$1" "$2" "$3"
+        ;;
+    umount)
+        [ $# -eq 1 ] || die "用法：umount <mountpoint>"
+        do_umount "$1"
+        ;;
+    status)
+        [ $# -eq 1 ] || die "用法：status <mountpoint>"
+        do_status "$1"
+        ;;
+    version)
+        echo "OK zerofilmz-smb-mount 1.1"
+        ;;
+    *)
+        die "未知子命令：$cmd"
+        ;;
+esac

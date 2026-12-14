@@ -1,0 +1,9 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.desktop text eol=lf
+*.sudoers text eol=lf
+zerofilmz-smb-mount text eol=lf
+zerofilmz-deb-install text eol=lf
