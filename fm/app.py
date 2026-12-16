@@ -193,13 +193,16 @@ class App:
         self.notify("外观：" + self.THEME_LABEL[nxt], tone, 2.2)
 
     def footer_actions(self):
+        """底部 5 格固定对应机身 4~8 键：第 i 项画在键 (i+4) 正上方，
+        所以列表必须按「该键实际执行的动作」摆位，不能再把 ("6","编辑")
+        这种带键帽的项顺手排进第 2 格（会画到 5 键上面，和真实键位错位）。"""
         if self.mode == "browse":
             return ["打开", "上级", "预览", "下载", "菜单"]
         if self.mode == "viewer":
-            return ["上一张", "下一张", "", "下载", ("Esc", "返回")]
+            return ["上一张", "下一张", "", "下载", "返回"]
         if self.mode == "audio":
             cap = "继续" if self.media.paused else "暂停"
-            return ["上一首", "下一首", ("6", cap), "停止", ("Esc", "返回")]
+            return ["上一首", "下一首", ("6", cap), "停止", "停止"]
         if self.mode == "menu":
             return ["选择", "关闭"]
         if self.mode == "roots":
@@ -207,26 +210,23 @@ class App:
         if self.mode == "confirm":
             return ["确认", "取消"]
         if self.mode == "text":
-            return ["上滚", "下滚", "上翻", "下翻", ("Esc", "返回")]
+            return ["上滚", "下滚", "下翻", "顶部", "底部"]
         if self.mode == "info":
-            return ["", "", "", "下载", ("Esc", "返回")]
+            return ["", "返回", "", "下载", ""]
         if self.mode == "smb":
             if not self.shares:
-                return [("8", "新建"), ("Esc", "返回")]
+                return ["", "返回", "", "", "新建"]
             sh = self.smb_selected()
             mounted = bool(sh) and smb.is_mounted(smb.mountpoint_of(sh))
-            return [("4", "断开" if mounted else "连接"), ("6", "编辑"),
-                    ("7", "删除"), ("8", "新建"), ("Esc", "返回")]
+            return ["断开" if mounted else "连接", "返回", "编辑", "删除", "新建"]
         if self.mode == "smbtype":
-            return [("4", "选择"), ("Esc", "返回")]
+            return ["选择", "返回", "", "", ""]
         if self.mode == "smbform":
-            return [("4", "编辑"), ("8", "连接"), ("7", "保存"), ("Esc", "取消")]
+            return ["编辑", "", "", "保存", "连接"]
         if self.mode == "busy":
             return []
         if self.mode == "help":
-            return [("Esc", "返回")]
-        if self.mode == "viewer":
-            return ["上一张", "下一张", "", "下载", ("Esc", "返回")]
+            return ["返回"]
         return []
 
     # ---------------------------------------------------------------- 导航
