@@ -2,9 +2,9 @@
 """生成应用图标（商店要求 128~512 正方形 PNG，推荐 256）。
 
 2026-12-16 改版：原图标是 28..228 的深色圆角卡片 + 中间 132px 的小图形，
-在启动器（APPLaunch）里缩到 50px 左右后深色卡片融进深色背景，图形只剩一小点，
-看着比 PocketRF 这类满幅彩色图标小一圈。现在改成满幅蓝色圆角底 + 大号白色文件夹，
-占地和 PocketRF 一致；右下角硬盘小标去掉了，整体更干净。
+在启动器（APPLaunch）里缩到 50px 左右后深色卡片融进深色背景，图形只剩一小点。
+现在改成图标区域全透明、只有大号浅蓝色文件夹（#8AC7FF），图形直接占满图标框；
+右下角硬盘小标去掉了，整体更干净。
 """
 import os
 import sys
@@ -17,8 +17,7 @@ sys.path.insert(0, HERE)
 
 from fm import theme  # noqa: E402
 
-TILE = (0x3B, 0x7B, 0xF5)   # 满幅底色：媒体蓝
-INK = (255, 255, 255)        # 图形：纯白，小尺寸下对比度最高
+INK = (0x8A, 0xC7, 0xFF)      # 图形：浅蓝色（透明底，启动器深色背景上直接显图形）
 
 
 def _glyph_mask(name, px):
@@ -40,19 +39,14 @@ def _fit_mask(name, target_w):
 
 
 def app_icon(size=256):
-    """满幅蓝色圆角底 + 大号白色文件夹。"""
+    """整块透明（不画任何底板）+ 大号浅蓝文件夹。"""
     ss = 4
     S = size * ss
     s = S / 256.0
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-
-    # 满幅圆角底：只留约 3% 边距（和 PocketRF 图标 3/90 的边距同比例）
-    d.rounded_rectangle([6 * s, 6 * s, 250 * s, 250 * s],
-                        radius=54 * s, fill=TILE + (255,))
 
     # 主图形：文件夹（Phosphor-Fill，与界面里的资源管理器图标一致）
-    folder = _fit_mask("folder", target_w=168 * s)
+    folder = _fit_mask("folder", target_w=204 * s)
     fx = int(128 * s - folder.width / 2)
     fy = int(128 * s - folder.height / 2)
     im.paste(INK + (255,), (fx, fy), folder)
