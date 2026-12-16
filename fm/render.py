@@ -363,7 +363,7 @@ class Renderer:
                     break
                 e = app.entries[idx]
                 icon, tone = theme.kind_icon(e.kind)
-                self.row(d, BODY_Y + i * ROW, icon, tone, e.name,
+                self.row(d, BODY_Y + i * ROW, icon, tone, getattr(e, "disp", e.name),
                          right="" if e.is_dir else e.size_text,
                          right_glyph="caret-right" if e.is_dir else None,
                          selected=idx == app.cursor)

@@ -405,18 +405,22 @@ def _mount_ftp(share, mp, timeout):
     if not fuse_mounter():
         return False, "系统不支持 FUSE"
 
+    def _esc(v):
+        # curlftpfs 用 URL 传凭据，特殊字符要转义；用户名、密码必须分开转义，
+        # 否则用户名和密码之间的 ":" 会被转成 %3A，curl 认成「没有密码」→ 530。
+        for a, b in (("%", "%25"), ("@", "%40"), (":", "%3A"), ("/", "%2F"), ("#", "%23")):
+            v = v.replace(a, b)
+        return v
     user = share.get("user", "")
     pwd = share.get("password") or ""
-    cred = user if not pwd else "%s:%s" % (user, pwd)
-    # curlftpfs 用 URL 传凭据，特殊字符要转义
-    for a, b in (("%", "%25"), ("@", "%40"), (":", "%3A"), ("/", "%2F"), ("#", "%23")):
-        cred = cred.replace(a, b)
+    cred = _esc(user) + (":" + _esc(pwd) if pwd else "")
     port = port_of(share)
     path = (share.get("path") or "").strip().lstrip("/")
     url = "ftp://%s@%s:%d/%s" % (cred, share["host"], port, path.rstrip("/"))
 
-    opts = ("iocharset=utf8,uid=%d,gid=%d,file_mode=0644,dir_mode=0755,"
-            "connect_timeout=15" % (os.getuid(), os.getgid()))
+    # FUSE3 版 curlftpfs 不认 file_mode/dir_mode（报 unknown option `file_mode`），
+    # 只保留通用选项；默认权限本身就是 644/755。
+    opts = "iocharset=utf8,uid=%d,gid=%d,connect_timeout=15" % (os.getuid(), os.getgid())
     try:
         p = subprocess.run([cf, "-o", opts, url, mp],
                            capture_output=True, text=True, timeout=timeout)

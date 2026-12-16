@@ -11,11 +11,27 @@ TEXT_EXT = {".txt", ".md", ".json", ".js", ".ts", ".css", ".html", ".xml", ".yml
 ARCHIVE_EXT = {".zip", ".rar", ".7z", ".tar", ".gz"}
 
 
+def _disp_name(name):
+    """仅用于显示的友好名称。
+
+    curlftpfs 挂在群晖 FTP 上时，服务端按 GBK 返回文件名，Python 拿到的是
+    surrogateescape 字节串（如 '3D\\udcb4\\udcf2ӡ'）。直接用会渲染成方块，
+    这里试着按 GBK 还原；还原不了就原样返回。文件系统操作仍然用原始 name。
+    """
+    if any("\udc80" <= ch <= "\udcff" for ch in name):
+        try:
+            return name.encode("utf-8", "surrogateescape").decode("gbk")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    return name
+
+
 class Entry:
-    __slots__ = ("name", "is_dir", "size", "mtime", "kind")
+    __slots__ = ("name", "is_dir", "size", "mtime", "kind", "disp")
 
     def __init__(self, name, is_dir, size, mtime, kind):
         self.name = name
+        self.disp = _disp_name(name)
         self.is_dir = is_dir
         self.size = size
         self.mtime = mtime

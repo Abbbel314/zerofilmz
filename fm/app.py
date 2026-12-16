@@ -475,7 +475,7 @@ class App:
     def show_info(self, e, full):
         self.mode = "info"
         self.info_kind = e.kind
-        self.info_title = e.name
+        self.info_title = getattr(e, "disp", e.name)
         self.info_rows = [
             ("大小", e.size_text or "-"),
             ("修改", fsmodel.format_time(e.mtime)),
