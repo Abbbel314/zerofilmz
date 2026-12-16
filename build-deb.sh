@@ -52,7 +52,7 @@ Version: $VERSION
 Section: utils
 Priority: optional
 Architecture: $ARCH
-Depends: python3, python3-pil, python3-numpy, cifs-utils
+Depends: python3, python3-pil, python3-numpy, cifs-utils, python3-fuse
 Recommends: nfs-common, sshfs, curlftpfs, davfs2, mpv, ffmpeg, fuse3
 Conflicts: nas-files
 Replaces: nas-files

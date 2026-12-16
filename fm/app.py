@@ -103,6 +103,7 @@ class App:
         self.form_is_new = True
         self.form_scroll = 0
         self.type_cursor = 0
+        self.type_scroll = 0
         # 电脑模拟器：能配连接，但没法真 mount —— 提示要说实话
         self.sim = (os.environ.get("ZEROFILMZ_SIM") or os.environ.get("CPZ_SIM")) == "1"
         self.input_back = "browse"
@@ -807,6 +808,12 @@ class App:
         ok, msg = smb.mount(share)
         self.sync_smb_roots()
         if ok:
+            if share.get("type") == "dsm":
+                # 登录成功可能拿到设备令牌（did）、清掉用过的一次性验证码，落盘
+                try:
+                    smb.save_shares(self.shares)
+                except OSError:
+                    pass
             self._goto_share(share)
             self.notify(msg, "ok", 2.5)
         else:
@@ -833,6 +840,7 @@ class App:
     def smb_new(self):
         """先选协议类型，再进表单。"""
         self.type_cursor = 0
+        self.type_scroll = 0
         self.mode = "smbtype"
 
     def smb_pick_type(self):
@@ -1095,6 +1103,11 @@ class App:
             return
         elif key in ("esc", "5"):
             self.mode = "smb"
+            return
+        if self.type_cursor < self.type_scroll:
+            self.type_scroll = self.type_cursor
+        if self.type_cursor >= self.type_scroll + ROWS:
+            self.type_scroll = self.type_cursor - ROWS + 1
 
     def key_smb(self, key):
         n = len(self.shares)

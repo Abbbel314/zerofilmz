@@ -1,4 +1,4 @@
-"""网络连接：SMB / NFS / SFTP / FTP / 群晖(WebDAV)，统一挂成本地目录。
+"""网络连接：SMB / NFS / SFTP / FTP / 群晖DSM / 群晖(WebDAV)，统一挂成本地目录。
 
 设计原则：**不管哪种协议，最后都是一个本地路径**。这样浏览、预览、播放、
 下载全都不用改，协议差异只在这一层。
@@ -9,6 +9,7 @@
 | nfs  | `mount -t nfs`（helper） | root |
 | sftp | `sshfs`（FUSE） | 普通用户 |
 | ftp  | `curlftpfs`（FUSE） | 普通用户 |
+| dsm  | `synofuse.py`（FUSE，群晖 DSM 私有 API 直连） | 普通用户 |
 | syno | `mount -t davfs`（helper，群晖 WebDAV Server） | root |
 
 root 操作都走 `/usr/sbin/zerofilmz-smb-mount`（sudoers 只放行这一个命令）。
@@ -22,6 +23,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import time
 
 CONF_DIR = os.path.join(os.path.expanduser("~"), ".config", "zerofilmz")
 SHARES_FILE = os.path.join(CONF_DIR, "shares.json")
@@ -53,9 +56,10 @@ TYPE_INFO = {
     "nfs":  {"label": "NFS", "hint": "速度最快", "port": 2049},
     "sftp": {"label": "SFTP", "hint": "走 SSH，免 root", "port": 22},
     "ftp":  {"label": "FTP", "hint": "老设备常用", "port": 21},
+    "dsm":  {"label": "群晖DSM", "hint": "账号直连", "port": 5001},
     "syno": {"label": "群晖", "hint": "WebDAV", "port": 5005},
 }
-TYPE_ORDER = ["smb", "nfs", "sftp", "ftp", "syno"]
+TYPE_ORDER = ["smb", "nfs", "sftp", "ftp", "dsm", "syno"]
 
 # 每种类型的表单字段（顺序即界面顺序）
 _FIELDS = {
@@ -67,6 +71,9 @@ _FIELDS = {
              ("path", "目录"), ("user", "用户"), ("password", "密码")],
     "ftp":  [("name", "名称"), ("host", "地址"), ("port", "端口"),
              ("path", "目录"), ("user", "用户"), ("password", "密码")],
+    "dsm":  [("name", "名称"), ("host", "地址"), ("port", "端口"),
+             ("path", "目录"), ("user", "用户"), ("password", "密码"),
+             ("https", "HTTPS"), ("otp", "验证码")],
     "syno": [("name", "名称"), ("host", "地址"), ("port", "端口"),
              ("path", "目录"), ("user", "用户"), ("password", "密码"),
              ("https", "HTTPS")],
@@ -108,6 +115,15 @@ def sshfs():
     return shutil.which("sshfs")
 
 
+def fuse_py():
+    """群晖 DSM 挂载桥要 python3-fuse（Debian 包 python3-fuse）。"""
+    try:
+        import importlib.util
+        return importlib.util.find_spec("fuse") is not None
+    except Exception:
+        return False
+
+
 def mount_tool(kind):
     """这种类型靠什么挂载（找不到时返回 None）。"""
     if kind == "ftp":
@@ -118,6 +134,10 @@ def mount_tool(kind):
         if not sshfs() or not fuse_mounter():
             return None
         return sshfs()
+    if kind == "dsm":
+        if not fuse_py() or not fuse_mounter():
+            return None
+        return "synofuse"
     return helper() if (helper() and has_sudo()) else None
 
 
@@ -137,6 +157,12 @@ def status_text(kind="smb"):
     if kind == "sftp":
         if not sshfs():
             return "缺 sshfs（sudo apt install sshfs）"
+        if not fuse_mounter():
+            return "系统不支持 FUSE"
+        return ""
+    if kind == "dsm":
+        if not fuse_py():
+            return "缺 python3-fuse（sudo apt install python3-fuse）"
         if not fuse_mounter():
             return "系统不支持 FUSE"
         return ""
@@ -242,7 +268,7 @@ def validate(share):
         if path and not _RE_PATH.match(path):
             return "路径含非法字符"
 
-    if kind in ("smb", "sftp", "ftp", "syno"):
+    if kind in ("smb", "sftp", "ftp", "syno", "dsm"):
         if not share.get("user"):
             return "请填用户名"
         if not _RE_USER.match(share["user"]):
@@ -353,6 +379,8 @@ def mount(share, timeout=30):
         return _mount_sftp(share, mp, timeout)
     if kind == "ftp":
         return _mount_ftp(share, mp, timeout)
+    if kind == "dsm":
+        return _mount_dsm(share, mp, timeout)
     if kind == "syno":
         return _mount_webdav(share, mp, timeout)
     return False, "未知类型"
@@ -510,6 +538,102 @@ def _mount_sftp(share, mp, timeout):
     return False, (msg or "SFTP 连接失败")[:60]
 
 
+def _mount_dsm(share, mp, timeout):
+    """群晖 DSM 私有 API（Filebar 的 Synology 同款）→ 用户态 FUSE 桥。"""
+    if not fuse_py():
+        return False, "缺 python3-fuse（sudo apt install python3-fuse）"
+    if not fuse_mounter():
+        return False, "系统不支持 FUSE"
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "synofuse.py")
+    if not os.path.isfile(script):
+        return False, "缺 synofuse.py（重装应用）"
+    try:
+        os.makedirs(CONF_DIR, exist_ok=True)
+    except OSError:
+        pass
+    tag = _safe_name(share) or "dsm"
+    cfg = os.path.join(CONF_DIR, ".dsm-%s.json" % tag)
+    status = cfg + ".status"
+    log = os.path.join(CONF_DIR, "dsm.log")
+    try:
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump(share, f, ensure_ascii=False)
+        os.chmod(cfg, 0o600)
+        if os.path.exists(status):
+            os.remove(status)
+    except OSError as ex:
+        return False, "写配置失败：" + str(ex)[:30]
+
+    py = shutil.which("python3") or sys.executable
+    logf = open(log, "a", encoding="utf-8", errors="replace")
+    try:
+        proc = subprocess.Popen([py, script, mp, cfg, status],
+                                stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
+                                start_new_session=True)
+    except OSError as ex:
+        logf.close()
+        return False, "启动失败：" + str(ex)[:30]
+
+    deadline = time.monotonic() + max(8, timeout)
+    result = None
+    while time.monotonic() < deadline:
+        st = None
+        try:
+            with open(status, "r", encoding="utf-8") as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = None
+        if st is not None:
+            if st.get("ok"):
+                if is_mounted(mp):
+                    did = st.get("did") or ""
+                    if did:
+                        share["device_id"] = did
+                    share["otp"] = ""
+                    result = (True, "已连接 " + display_name(share))
+                    break
+            else:
+                result = (False, (st.get("error") or "连接失败")[:80])
+                break
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
+
+    try:
+        logf.close()
+    except OSError:
+        pass
+    try:
+        os.remove(cfg)
+        os.remove(status)
+    except OSError:
+        pass
+
+    if result is not None:
+        if not result[0] and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        return result
+    if is_mounted(mp):
+        return True, "已连接 " + display_name(share)
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except OSError:
+        pass
+    tail = ""
+    try:
+        with open(log, "r", encoding="utf-8", errors="replace") as f:
+            lines = [l.strip() for l in f.read().splitlines() if l.strip()]
+        if lines:
+            tail = lines[-1]
+    except OSError:
+        pass
+    return False, (tail or "连接超时")[:80]
+
+
 def _mount_webdav(share, mp, timeout):
     h = helper()
     if not h:
@@ -528,7 +652,7 @@ def umount(share, timeout=20):
     if not is_mounted(mp):
         return True, "本来就是断开的"
 
-    if kind in ("ftp", "sftp"):
+    if kind in ("ftp", "sftp", "dsm"):
         return _fuse_umount(mp, timeout)
 
     h = helper()
@@ -563,7 +687,7 @@ def _fuse_umount(mp, timeout=20):
 
 def _reap_fuse(mp):
     """懒卸载后 sshfs/curlftpfs 可能还卡在 D 状态，尽力清掉，失败就算了。"""
-    pat = r"(sshfs|curlftpfs).*%s" % re.escape(mp)
+    pat = r"(sshfs|curlftpfs|synofuse\.py).*%s" % re.escape(mp)
     try:
         subprocess.run(["pkill", "-f", pat], capture_output=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):

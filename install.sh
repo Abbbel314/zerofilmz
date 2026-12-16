@@ -89,7 +89,7 @@ apt-get update -qq || true
 # davfs2 安装时会问「是否允许普通用户挂载」，我们用 root 挂载，直接跳过交互
 export DEBIAN_FRONTEND=noninteractive
 apt-get install -y --no-install-recommends \
-    python3-pil python3-numpy \
+    python3-pil python3-numpy python3-fuse \
     cifs-utils nfs-common sshfs curlftpfs davfs2 fuse3 \
     fonts-noto-cjk mpv ffmpeg alsa-utils || \
     die "依赖安装失败，先确认 apt 源可用"

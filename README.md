@@ -89,6 +89,7 @@
 | `cifs-utils` / `nfs-common` | SMB / NFS 挂载 |
 | `sshfs` | SFTP 挂载（用户态，不需要 root） |
 | `curlftpfs` / `davfs2` | FTP / 群晖 WebDAV 挂载 |
+| `python3-fuse` | 群晖 DSM（File Station API）用户态 FUSE 挂载 |
 | `video`、`input` 组 | `/dev/fb0`、`/dev/input/event*` |
 
 上机第一条命令，先确认环境：

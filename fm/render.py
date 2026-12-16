@@ -17,7 +17,7 @@ from . import status as devstatus
 from . import smb, theme
 
 TYPE_ICON = {"smb": "hard-drive", "nfs": "hard-drive",
-             "ftp": "download", "syno": "wifi-high"}
+             "ftp": "download", "dsm": "hard-drive", "syno": "wifi-high"}
 from .theme import (BODY_H, BODY_Y, H, NAV_H, NAV_KEY_X, PANEL_H, PANEL_W,
                     RADIUS, ROW, ROWS, TITLE_H, W)
 
@@ -459,10 +459,14 @@ class Renderer:
         c = self.c
         img, d = self.canvas()
         self.frame(d, "选连接方式", app.footer_actions())
-        for i, kind in enumerate(smb.TYPE_ORDER):
+        for i in range(ROWS):
+            idx = getattr(app, "type_scroll", 0) + i
+            if idx >= len(smb.TYPE_ORDER):
+                break
+            kind = smb.TYPE_ORDER[idx]
             info = smb.TYPE_INFO[kind]
             y = BODY_Y + i * ROW
-            sel = i == app.type_cursor
+            sel = idx == app.type_cursor
             if sel:
                 d.rounded_rectangle([6, y + 1, W - 6, y + ROW - 1],
                                     radius=RADIUS, fill=c["sel_row"])
