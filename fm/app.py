@@ -35,9 +35,12 @@ class App:
         # 免得开发时一启动就是「目录不存在」。
         if self.roots and self.roots[0]["name"] == "abbbel" and not os.path.isdir(self.roots[0]["path"]):
             self.roots[0]["path"] = os.path.expanduser("~")
+        # 不存在的存储位置直接丢掉（旧配置里 ~/nas/* 那些目录没有，列表里全是空项）
+        self.roots = [r for r in self.roots if os.path.isdir(r["path"])]
         if not self.roots:
             self.roots = [{"name": "本机", "path": os.path.expanduser("~")}]
         self.root_idx = 0
+        self.root_scroll = 0
 
         self.mode = "browse"
         self.running = True
@@ -123,6 +126,8 @@ class App:
         # 在线更新：后台线程干活，主线程 tick() 收结果，避免联网卡界面
         self._update_job = None          # {"kind":..., "state":..., "result":..., "err":...}
         self._update_info = None         # check 命中的新版本信息
+        # 长按 ESC 退出的倒计时状态：None 或 (已按秒数, 总秒数)
+        self._hold_esc = None
 
         self.progress = 0.0
         self.progress_label = ""
@@ -274,6 +279,7 @@ class App:
     def open_roots(self):
         self.mode = "roots"
         self.root_cursor = self.root_idx
+        self.root_scroll = max(0, self.root_cursor - ROWS + 1)
 
     def switch_root(self, idx):
         self.root_idx = idx
@@ -673,9 +679,10 @@ class App:
             self.notify("正在检查，请稍候")
             return
         self.mode = "busy"
-        self.busy_label = "检查更新…"
+        self.busy_label = "检查更新…（Esc 取消）"
         self.dirty = True
-        job = {"kind": "check", "state": "running", "result": None, "err": None}
+        job = {"kind": "check", "state": "running", "result": None, "err": None,
+               "cancel": False}
         self._update_job = job
 
         def work():
@@ -688,16 +695,27 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def cancel_update(self):
+        """更新检查/下载中按 Esc：放弃当前任务，后台线程结果直接丢弃。"""
+        job = self._update_job
+        if not job:
+            return
+        job["cancel"] = True
+        self._update_job = None
+        self.mode = "browse"
+        self.dirty = True
+        self.notify("已取消更新", "ok", 2)
+
     def start_update(self, info):
         """确认后：开后台线程下载新 deb 到 cache 目录。"""
         cache = os.path.join(os.path.expanduser("~"), ".cache", "zerofilmz", "install")
         self.mode = "progress"
         self.progress = 0.0
-        self.progress_label = "下载 " + info["version"]
+        self.progress_label = "下载 " + info["version"] + "（Esc 取消）"
         self.dirty = True
         self.draw()
         job = {"kind": "download", "state": "running", "result": None, "err": None,
-               "path": None}
+               "path": None, "cancel": False}
         self._update_job = job
 
         def on_prog(p):
@@ -705,8 +723,11 @@ class App:
 
         def work():
             try:
-                path = updater.download(info["url"], cache, on_prog)
+                path = updater.download(info["url"], cache, on_prog,
+                                        should_cancel=lambda: bool(job.get("cancel")))
                 job["path"] = path
+            except updater.Cancelled:
+                job["cancel"] = True
             except Exception as ex:
                 job["err"] = str(ex)[:80]
             finally:
@@ -1191,10 +1212,13 @@ class App:
     # ---------------------------------------------------------------- 按键
 
     def handle(self, key):
-        # 原厂手感：长按 ESC 3 秒退出，任何页面都生效（包括输入框）
+        # 长按 ESC 2 秒退出，任何页面都生效（包括输入框）；按住时有倒计时提示
         if key == "esc_hold":
             self.running = False
             return
+        # 空格 = 返回（输入框里空格还是空格字符）
+        if key == "space" and self.mode not in ("input", "smbform"):
+            key = "esc"
         # 外观切换：9 单击（顺手）/ fn+P(F12)（组合键）。输入框里不放行，
         # 那里 9 是数字。
         if key == "f12" or (key == "9" and self.mode not in ("input", "smbform")):
@@ -1226,7 +1250,10 @@ class App:
         elif self.mode == "help":
             self.mode = "browse"
         elif self.mode == "progress":
-            pass
+            # 在线更新下载中：Esc 取消（普通下载/装包的 progress 不受影响）
+            if key in ("esc", "5") and self._update_job \
+                    and self._update_job.get("kind") == "download":
+                self.cancel_update()
         elif self.mode == "smb":
             self.key_smb(key)
         elif self.mode == "smbtype":
@@ -1234,18 +1261,25 @@ class App:
         elif self.mode == "smbform":
             self.key_smbform(key)
         elif self.mode == "busy":
-            pass
+            # 在线更新检查中：Esc 取消（SMB 连接的 busy 不受影响）
+            if key in ("esc", "5") and self._update_job \
+                    and self._update_job.get("kind") == "check":
+                self.cancel_update()
 
     def key_browse(self, key):
         if key in ("up", "f"):
-            # 在第一个文件按上 → 回绕到最后一项（菜单同样处理）
+            # 第一项按上 → 回绕到最后一项
             if self.cursor == 0 and self.entries:
                 self.cursor = len(self.entries) - 1
             else:
                 self.cursor = max(0, self.cursor - 1)
             self.ensure_visible()
         elif key in ("down", "x"):
-            self.cursor = min(len(self.entries) - 1, self.cursor + 1)
+            # 最后一项按下 → 回绕到第一项
+            if self.entries and self.cursor >= len(self.entries) - 1:
+                self.cursor = 0
+            else:
+                self.cursor = min(len(self.entries) - 1, self.cursor + 1)
             self.ensure_visible()
         elif key in ("pageup", "z"):
             self.cursor = max(0, self.cursor - ROWS)
@@ -1289,7 +1323,21 @@ class App:
             else:
                 self.menu_idx = max(0, self.menu_idx - 1)
         elif key in ("down", "x"):
-            self.menu_idx = min(len(self.menu_items) - 1, self.menu_idx + 1)
+            # 最后一项按下 → 回绕到第一项
+            if self.menu_items and self.menu_idx >= len(self.menu_items) - 1:
+                self.menu_idx = 0
+            else:
+                self.menu_idx = min(len(self.menu_items) - 1, self.menu_idx + 1)
+        elif key in ("pageup", "z"):
+            # 整页上翻
+            self.menu_scroll = max(0, self.menu_scroll - ROWS)
+            self.menu_idx = min(self.menu_idx, self.menu_scroll)
+        elif key in ("pagedown", "c"):
+            # 整页下翻（不超出末项）
+            max_scroll = max(0, len(self.menu_items) - ROWS)
+            self.menu_scroll = min(max_scroll, self.menu_scroll + ROWS)
+            self.menu_idx = max(self.menu_idx, self.menu_scroll)
+            self.menu_idx = min(self.menu_idx, max(0, len(self.menu_items) - 1))
         elif key in ("enter", "4"):
             self.menu_run()
             return
@@ -1298,8 +1346,8 @@ class App:
             return
         if self.menu_idx < self.menu_scroll:
             self.menu_scroll = self.menu_idx
-        if self.menu_idx >= self.menu_scroll + 5:
-            self.menu_scroll = self.menu_idx - 4
+        if self.menu_idx >= self.menu_scroll + ROWS:
+            self.menu_scroll = self.menu_idx - ROWS + 1
 
     def key_smbtype(self, key):
         n = len(smb.TYPE_ORDER)
@@ -1390,27 +1438,55 @@ class App:
                 self.smb_edit_field(prefix=key)
 
     def key_roots(self, key):
+        n = len(self.roots)
         if key in ("up", "f"):
-            self.root_cursor = max(0, self.root_cursor - 1)
+            if self.root_cursor == 0 and n:
+                self.root_cursor = n - 1
+            else:
+                self.root_cursor = max(0, self.root_cursor - 1)
         elif key in ("down", "x"):
-            self.root_cursor = min(len(self.roots) - 1, self.root_cursor + 1)
+            if n and self.root_cursor >= n - 1:
+                self.root_cursor = 0
+            else:
+                self.root_cursor = min(n - 1, self.root_cursor + 1)
+        elif key in ("pageup", "z"):
+            self.root_cursor = max(0, self.root_cursor - ROWS)
+        elif key in ("pagedown", "c"):
+            self.root_cursor = min(n - 1, self.root_cursor + ROWS)
         elif key in ("enter", "4"):
             self.switch_root(self.root_cursor)
+            return
         elif key in ("esc", "5"):
             self.mode = "browse"
+            return
+        # 滚动跟随光标（储存位置超过一屏时）
+        self.root_scroll = max(0, min(self.root_scroll, max(0, n - ROWS)))
+        if self.root_cursor < self.root_scroll:
+            self.root_scroll = self.root_cursor
+        if self.root_cursor >= self.root_scroll + ROWS:
+            self.root_scroll = self.root_cursor - ROWS + 1
 
     def key_confirm(self, key):
         if key in ("left", "z", "right", "c"):
             self.dialog_idx = 1 - self.dialog_idx
+        elif key in ("y", "Y"):
+            self.dialog_idx = len(self.dialog_buttons) - 1
+            self._confirm_run()
+        elif key in ("n", "N"):
+            self.dialog_idx = 0
+            self._confirm_run()
         elif key in ("enter", "4"):
-            ok = self.dialog_idx == len(self.dialog_buttons) - 1
-            act = self.dialog_action
-            self.dialog_action = None
-            if act:
-                act(ok)
+            self._confirm_run()
         elif key in ("esc", "5"):
             self.dialog_action = None
             self.mode = "browse"
+
+    def _confirm_run(self):
+        ok = self.dialog_idx == len(self.dialog_buttons) - 1
+        act = self.dialog_action
+        self.dialog_action = None
+        if act:
+            act(ok)
 
     def key_input(self, key):
         if key == "esc":
@@ -1481,6 +1557,12 @@ class App:
     # ---------------------------------------------------------------- 循环
 
     def render(self):
+        img = self._render()
+        if self._hold_esc:
+            self.R.hold_banner(img, self._hold_esc[0], self._hold_esc[1])
+        return img
+
+    def _render(self):
         m = self.mode
         if m not in ("confirm", "input"):
             self._ui_base = m
@@ -1490,7 +1572,7 @@ class App:
             saved = self.mode
             self.mode = base
             try:
-                under = self.render()
+                under = self._render()
             finally:
                 self.mode = saved
             self.R._img = under.copy()
@@ -1552,6 +1634,15 @@ class App:
                 self._last_media_tick = time.time()
                 self.dirty = True
         self._poll_update()
+        # 长按 ESC 退出倒计时：按住超过 0.25s 才显示，免得轻按闪一下
+        fp = getattr(self.kb, "hold_progress", None)
+        prog = fp() if fp else None
+        if prog and prog[0] >= 0.25:
+            self._hold_esc = prog
+            self.dirty = True
+        elif self._hold_esc is not None:
+            self._hold_esc = None
+            self.dirty = True
 
     def run(self):
         try:

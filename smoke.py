@@ -62,7 +62,12 @@ def main():
     a = build(cfg)
     assert a.mode == "browse" and a.entries, "首屏没有内容"
 
-    # 长按 ESC 3 秒退出（任何页面都生效）
+    # 长按 ESC 2 秒退出（任何页面都生效；按住时有倒计时提示）
+    from fm import keys as keysmod
+    assert keysmod.HOLD_KEYS["esc"] == 2.0, "长按退出应改为 2 秒"
+    a._hold_esc = (0.6, 2.0)
+    assert a.render().size == (320, 170)
+    a._hold_esc = None
     a.handle("esc_hold")
     assert not a.running, "长按 ESC 应该退出"
     a.running = True
@@ -93,8 +98,54 @@ def main():
     a.handle("f")
     assert a.menu_idx == len(a.menu_items) - 1, "菜单首项按 F 应跳到最底部"
     assert a.menu_scroll + 5 > a.menu_idx, "菜单跳到底后滚动没跟上"
+    # 末项按 X → 回到第一项（列表 + 菜单）
     a.handle("esc")
-    assert a.mode == "browse"
+    a.cursor = len(a.entries) - 1
+    a.handle("x")
+    assert a.cursor == 0, "文件列表末项按 X 应回到第一项"
+    a.open_menu()
+    n = len(a.menu_items)
+    a.menu_idx = n - 1
+    a.menu_scroll = max(0, n - 5)
+    a.handle("x")
+    assert a.menu_idx == 0 and a.menu_scroll == 0, "菜单末项按 X 应回到第一项"
+    # 菜单 Z/C 整页翻页
+    a.handle("c")
+    assert a.menu_scroll == 5 and a.menu_idx >= 5, "菜单 C 应整页下翻"
+    a.handle("z")
+    assert a.menu_scroll == 0 and a.menu_idx == 0, "菜单 Z 应整页上翻"
+    # 空格 = 返回
+    a.handle("space")
+    assert a.mode == "browse", "空格在菜单应返回"
+    a.handle("space")
+    assert a.mode == "roots", "浏览界面空格应返回上一级（根目录打开存储位置）"
+    a.handle("space")
+    assert a.mode == "browse", "存储位置界面空格应返回"
+
+    # 存储位置：不存在的目录被过滤、光标下移时列表跟随滚动
+    cfg2 = dict(cfg)
+    cfg2["roots"] = [{"name": "不存在", "path": os.path.join(work, "no-such-dir")},
+                     {"name": "本机", "path": work}]
+    a2 = build(cfg2)
+    assert [r["name"] for r in a2.roots] == ["本机"], "不存在的存储位置应被过滤"
+    saved_roots, saved_idx = a.roots, a.root_idx
+    a.roots = [{"name": "r%d" % i, "path": work} for i in range(9)]
+    a.root_idx = 0
+    a.root_scroll = 0
+    a.open_roots()
+    for _ in range(7):
+        a.handle("x")
+    assert a.root_cursor == 7, a.root_cursor
+    assert a.root_scroll == 3, "存储位置下移时光标不可见，scroll=%d" % a.root_scroll
+    a.render()
+    a.handle("x")
+    assert a.root_cursor == 8 and a.root_scroll == 4
+    a.handle("x")
+    assert a.root_cursor == 0 and a.root_scroll == 0, "存储位置末项按 X 应回绕到第一项"
+    a.roots, a.root_idx = saved_roots, saved_idx
+    a.root_scroll = 0
+    a.mode = "browse"
+    a.reload()
 
     # 排序
     a.cycle_sort(); a.cycle_sort(); a.cycle_sort()
@@ -439,10 +490,10 @@ def main():
         fake_deb = os.path.join(work, "zerofilmz_9.9.9_arm64.deb")
         with open(fake_deb, "wb") as f:
             f.write(b"fake")
-        updmod.download = lambda url, dest, on_progress=None: (on_progress(1.0) if on_progress else None) or fake_deb
+        updmod.download = lambda url, dest, on_progress=None, should_cancel=None: (on_progress(1.0) if on_progress else None) or fake_deb
         installed = []
         a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
-        vermod.APP_VERSION = "0.2.1"
+        vermod.APP_VERSION = "0.2.2"
 
         def wait_job():
             for _ in range(100):
@@ -456,8 +507,13 @@ def main():
         assert a.mode == "confirm" and a.dialog_title == "发现新版本", \
             "检查更新没弹新版本确认：%s %s" % (a.mode, a.dialog_title)
         frames(a, ["down", "down"])         # 渲染确认页
-        a.dialog_idx = 1
-        a.handle("enter")                    # 选「更新」
+        # 按 n = 取消更新
+        a.handle("n")
+        assert a.mode == "browse" and not installed, "按 n 应取消更新"
+        a.check_update(); wait_job(); a.tick()
+        assert a.mode == "confirm"
+        # 按 y = 确认更新
+        a.handle("y")
         wait_job(); a.tick()
         assert installed and installed[0] == fake_deb, "确认后没走安装链路"
         assert a.mode == "browse", a.mode
@@ -467,6 +523,43 @@ def main():
         updmod.check = lambda cur: None
         a.check_update(); wait_job(); a.tick()
         assert a.mode == "browse" and "已是最新" in a.message, a.message
+
+        # Esc 取消下载
+        import threading as _thr
+        updmod.check = lambda cur: fake_info
+
+        def slow_dl(url, dest, on_progress=None, should_cancel=None):
+            while True:
+                if should_cancel and should_cancel():
+                    raise updmod.Cancelled()
+                time.sleep(0.02)
+
+        updmod.download = slow_dl
+        installed.clear()
+        a.check_update(); wait_job(); a.tick()
+        assert a.mode == "confirm"
+        a.handle("y")
+        assert a.mode == "progress", a.mode
+        time.sleep(0.05)
+        a.handle("esc")
+        assert a.mode == "browse" and a._update_job is None, "Esc 应取消下载"
+        assert "已取消" in a.message, a.message
+        time.sleep(0.15)
+        assert not installed, "取消后不应走安装"
+
+        # Esc 取消检查
+        def slow_check(cur):
+            time.sleep(0.3)
+            return fake_info
+
+        updmod.check = slow_check
+        a.check_update()
+        assert a.mode == "busy", a.mode
+        a.handle("esc")
+        assert a.mode == "browse" and a._update_job is None, "Esc 应取消检查"
+        time.sleep(0.4)
+        a.tick()
+        assert a.mode == "browse", "取消检查后不应再弹确认框"
     finally:
         updmod.check, updmod.download = old_check, old_dl
         a._install_local_deb = old_install

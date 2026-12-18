@@ -5,8 +5,8 @@ import select
 import struct
 import time
 
-# 长按退出：和原厂 app 手感一致，按住 ESC 3 秒直接退出
-HOLD_KEYS = {"esc": 3.0}
+# 长按退出：按住 ESC 2 秒直接退出（界面会显示倒计时提醒）
+HOLD_KEYS = {"esc": 2.0}
 
 # Linux input-event-codes
 CODES = {
@@ -103,6 +103,13 @@ class EvdevReader:
         self.shift = False
         self._held = {}          # 逻辑键名 → 按下时刻（只跟踪需要长按的键）
 
+    def hold_progress(self):
+        """当前正在长按的键返回 (已按秒数, 总秒数)，没有则 None（给倒计时用）。"""
+        if not self._held:
+            return None
+        name, started = next(iter(self._held.items()))
+        return time.monotonic() - started, HOLD_KEYS[name]
+
     def _due_holds(self):
         """长按照时到就直接吐出 xxx_hold，不等用户松手。"""
         now = time.monotonic()
@@ -141,7 +148,7 @@ class EvdevReader:
                     self.shift = value == 1
                 continue
 
-            # ESC 改为「松手才发普通 esc」，按住 3 秒则立即发 esc_hold 退出。
+            # ESC 改为「松手才发普通 esc」，按住 2 秒则立即发 esc_hold 退出。
             # 这样长按不会先触发一次「返回」再退出。
             if name in HOLD_KEYS:
                 if value == 1 and name not in self._held:

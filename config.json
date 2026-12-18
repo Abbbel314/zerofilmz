@@ -1,10 +1,6 @@
 {
   "roots": [
     { "name": "abbbel", "path": "/home/abbbel" },
-    { "name": "视频", "path": "~/nas/video" },
-    { "name": "照片", "path": "~/nas/pictures" },
-    { "name": "音乐", "path": "~/nas/music" },
-    { "name": "备份", "path": "~/nas/backups" },
     { "name": "本机", "path": "~" }
   ],
   "appearance": "auto",

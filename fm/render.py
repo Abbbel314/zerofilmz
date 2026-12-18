@@ -320,6 +320,28 @@ class Renderer:
         col = c["error"] if tone == "error" else (c["success"] if tone == "ok" else c["text"])
         self.t(d, (W / 2, y0 + h / 2), self.fit(text, 12, w - 14), 12, col, "mm")
 
+    def hold_banner(self, img, elapsed, total):
+        """长按 ESC 退出倒计时：顶部胶囊 + 进度条，叠在任意界面之上。"""
+        c = self.c
+        d = ImageDraw.Draw(img)
+        frac = max(0.0, min(1.0, elapsed / max(0.01, total)))
+        remain = max(0.0, total - elapsed)
+        text = "继续按住退出 %.1fs" % remain
+        w = min(W - 24, max(160, self.textlength(text, 11) + 28))
+        h = 28
+        x0 = (W - w) / 2
+        y0 = BODY_Y + 4
+        d.rounded_rectangle([x0, y0, x0 + w, y0 + h], radius=10,
+                            fill=c["card"], outline=c["border"])
+        self.t(d, (W / 2, y0 + 9), text, 11, c["text"], "mm")
+        bx0, bx1 = x0 + 10, x0 + w - 10
+        by = y0 + h - 7
+        d.rounded_rectangle([bx0, by, bx1, by + 3], radius=1, fill=c["track"])
+        fw = int((bx1 - bx0) * frac)
+        if fw > 2:
+            d.rounded_rectangle([bx0, by, bx0 + fw, by + 3], radius=1, fill=c["primary"])
+        return img
+
     # ---------------------------------------------------------------- 列表行
 
     def row(self, d, y, icon, color, label, right="", selected=False,
@@ -401,8 +423,12 @@ class Renderer:
         c = self.c
         img, d = self.canvas()
         self.frame(d, "存储位置", [("4", "切换"), ("5", "关闭")])
-        for i, r in enumerate(app.roots[:ROWS]):
-            y = BODY_Y + i * ROW
+        for j in range(ROWS):
+            i = app.root_scroll + j
+            if i >= len(app.roots):
+                break
+            r = app.roots[i]
+            y = BODY_Y + j * ROW
             sel = i == app.root_cursor
             if sel:
                 d.rounded_rectangle([6, y + 1, W - 6, y + ROW - 1], radius=RADIUS, fill=c["sel_row"])
@@ -414,6 +440,7 @@ class Renderer:
             pw = min(self.textlength(path, 11), path_max) + 10
             self.t(d, (W - 10, cy), self.fit(path, 11, path_max), 11, c["disabled"], "rm")
             self.t(d, (34, cy), self.fit(r["name"], 14, W - 34 - pw - 6), 14, c["text"], "lm")
+        self.scrollbar(d, len(app.roots), app.root_scroll)
         self.toast(d, app.message, app.message_tone)
         return img
 
@@ -708,7 +735,7 @@ class Renderer:
             y += 17
         idx = max(0, min(len(app.dialog_buttons) - 1, app.dialog_idx))
         self._buttons(d, box, app.dialog_buttons, idx, (1,) if danger else ())
-        self._dialog_foot(d, box, "← → 选择 · Enter 确认")
+        self._dialog_foot(d, box, "←→ 选择 · Y/N 快选 · Enter 确认")
         return img
 
     def input_box(self, app):
@@ -771,10 +798,10 @@ class Renderer:
         img, d = self.canvas()
         self.frame(d, "按键说明", [("Esc", "返回")])
         rows = [
-            ("F / X", "上下·首项F跳底"),
-            ("Z / C", "左右 · 翻页切歌"),
+            ("F / X", "上下·首尾回绕"),
+            ("Z / C", "翻页 · 左右"),
             ("Enter", "打开·deb直接装"),
-            ("Esc", "返回 · 长按 3 秒退出"),
+            ("Esc/空格", "返回·长按2秒退出"),
             ("4 - 8", "底栏动作·6暂停"),
             ("Tab", "切换存储位置"),
             ("8 菜单", "复制/剪切/粘贴"),

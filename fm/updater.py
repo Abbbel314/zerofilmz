@@ -16,6 +16,12 @@ import urllib.request
 
 REPO = "Abbbel314/zerofilmz"
 API_LATEST = "https://api.github.com/repos/%s/releases/latest" % REPO
+
+
+class Cancelled(Exception):
+    """下载被用户取消（Esc）。"""
+
+
 PROXY = "https://gh-proxy.com/"
 UA = "zerofilmz-updater/1.0"
 TIMEOUT = 20
@@ -77,8 +83,11 @@ def check(current_version):
     }
 
 
-def download(url, dest_dir, on_progress=None):
-    """下载 deb 到 dest_dir，返回最终路径。on_progress(0..1)。"""
+def download(url, dest_dir, on_progress=None, should_cancel=None):
+    """下载 deb 到 dest_dir，返回最终路径。on_progress(0..1)。
+
+    should_cancel() 返回 True 时抛 Cancelled 并清掉 .part 文件。
+    """
     os.makedirs(dest_dir, exist_ok=True)
     name = os.path.basename(urllib.parse.urlsplit(url).path) or "zerofilmz-update.deb"
     if not ASSET_RE.match(name):
@@ -99,6 +108,8 @@ def download(url, dest_dir, on_progress=None):
                 done = 0
                 with open(tmp, "wb") as f:
                     while True:
+                        if should_cancel and should_cancel():
+                            raise Cancelled()
                         buf = r.read(1 << 16)
                         if not buf:
                             break
@@ -110,6 +121,12 @@ def download(url, dest_dir, on_progress=None):
                             on_progress(min(1.0, done / total))
             os.replace(tmp, dest)
             return dest
+        except Cancelled:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
         except (urllib.error.URLError, OSError, TimeoutError) as ex:
             last = ex
     raise last or OSError("下载失败")

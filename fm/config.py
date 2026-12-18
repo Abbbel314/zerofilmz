@@ -39,9 +39,6 @@ def save_appearance(value, path=None):
 DEFAULTS = {
     "roots": [
         {"name": "abbbel", "path": "/home/abbbel"},
-        {"name": "视频", "path": "~/nas/video"},
-        {"name": "照片", "path": "~/nas/pictures"},
-        {"name": "音乐", "path": "~/nas/music"},
         {"name": "本机", "path": "~"},
     ],
     "font": "",
