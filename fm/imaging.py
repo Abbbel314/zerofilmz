@@ -10,7 +10,9 @@
 import hashlib
 import io
 import os
+import shutil
 import struct
+import subprocess
 
 from PIL import Image, ImageOps
 
@@ -162,6 +164,32 @@ def exif_thumb(path, size):
         return None
 
 
+def _external_decode(path, size):
+    """Pillow 没编进该格式解码器（如精简版 WebP / AVIF / HEIC）时，
+    借外部工具转成 PNG 再读：ffmpeg / dwebp。都没有就返回 None。"""
+    w = max(1, int(size[0]))
+    attempts = []
+    ff = shutil.which("ffmpeg")
+    if ff:
+        attempts.append([ff, "-v", "error", "-i", path, "-frames:v", "1",
+                         "-vf", "scale=%d:-2" % w, "-f", "image2pipe",
+                         "-vcodec", "png", "-"])
+    dw = shutil.which("dwebp")
+    if dw:
+        attempts.append([dw, path, "-o", "-"])
+    for cmd in attempts:
+        try:
+            p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=30)
+            if p.returncode == 0 and p.stdout:
+                im = Image.open(io.BytesIO(p.stdout))
+                im.load()
+                return fit(im, size)
+        except Exception:
+            continue
+    return None
+
+
 def load_thumb(path, size):
     """把图片解码成不超过 size 的缩略图（RGB），优先读磁盘缓存。"""
     size = (max(1, int(size[0])), max(1, int(size[1])))
@@ -169,23 +197,28 @@ def load_thumb(path, size):
     if hit is not None:
         return fit(hit, size)
 
-    with Image.open(path) as im:
-        try:
-            im.draft("RGB", size)       # JPEG 直接降采样解码，跳过大部分像素
-        except Exception:
-            pass
-        # 手机竖拍照片靠 EXIF Orientation 记录方向；没有旋转标记时别 copy（会触发整图解码）
-        try:
-            exif = im.getexif()
-            orient = exif.get(0x0112) if exif else None
-        except Exception:
-            orient = None
-        if orient and orient != 1:
+    try:
+        with Image.open(path) as im:
             try:
-                im = ImageOps.exif_transpose(im)
+                im.draft("RGB", size)       # JPEG 直接降采样解码，跳过大部分像素
             except Exception:
                 pass
-        out = fit(im, size)
+            # 手机竖拍照片靠 EXIF Orientation 记录方向；没有旋转标记时别 copy（会触发整图解码）
+            try:
+                exif = im.getexif()
+                orient = exif.get(0x0112) if exif else None
+            except Exception:
+                orient = None
+            if orient and orient != 1:
+                try:
+                    im = ImageOps.exif_transpose(im)
+                except Exception:
+                    pass
+            out = fit(im, size)
+    except Exception:
+        out = _external_decode(path, size)
+        if out is None:
+            raise
 
     try:
         _write_cache(cache_key(path), out)

@@ -480,12 +480,15 @@ def video_command(cfg, path, mpv=None, ffplay=None):
         # 缓存/预读：NAS（FUSE/SMB）上的大文件 mpv 会当成「本地文件」不缓存，
         # 每读一块都要等网络。开 cache 但预读别贪大（30s/32MiB 会把起播卡死），
         # 4 秒/6MiB 刚刚好；cache-pause-initial=no 保证起播不等缓冲。
-        # framedrop 让解码跟不上时丢帧保音画同步；skiploopfilter 给软解的
-        # 4K/HEVC 减负（硬解时无效，320 屏画质损失看不出来）。
+        # 帧率优化（320 屏低配设备）：
+        #   sws-scaler=fast-bilinear + sws-fast：高清缩到 320 宽用快算法，默认缩放器是瓶颈
+        #   vd-lavc-fast + skiploopfilter=all：软解时跳过耗时环节（硬解时不影响）
+        #   framedrop=decoder：解码跟不上时在解码前丢帧，保持音画同步
         base = ('"%s" --fullscreen --really-quiet --no-terminal --hwdec=auto '
                 '--cache=yes --cache-pause-initial=no --demuxer-readahead-secs=4 '
                 '--cache-secs=4 --demuxer-max-bytes=6MiB --demuxer-max-back-bytes=1MiB '
-                '--vd-lavc-skiploopfilter=all --framedrop=vo '
+                '--sws-scaler=fast-bilinear --sws-fast=yes '
+                '--vd-lavc-fast --vd-lavc-skiploopfilter=all --framedrop=decoder '
                 '--load-scripts=no --cover-art-auto=no '
                 '--save-position-on-quit=no --audio-device=alsa' % mpv)
         chain.append(base + ' --vo=drm "%s"' % path)

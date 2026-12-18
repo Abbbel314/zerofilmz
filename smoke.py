@@ -350,9 +350,10 @@ def main():
     # 视频命令要带缓存/预读/丢帧参数（NAS 上大文件不卡）
     vcmd = media.video_command({"player": ""}, "/x/movie.mp4",
                                mpv="/usr/bin/mpv", ffplay="/usr/bin/ffplay")
-    for flag in ("--cache=yes", "--cache-pause-initial=no", "--framedrop=vo", "-framedrop",
-                 "--demuxer-readahead-secs=4", "--cache-secs=4",
-                 "--vd-lavc-skiploopfilter=all"):
+    for flag in ("--cache=yes", "--cache-pause-initial=no", "--framedrop=decoder",
+                 "-autoexit -framedrop", "--demuxer-readahead-secs=4", "--cache-secs=4",
+                 "--vd-lavc-skiploopfilter=all", "--vd-lavc-fast",
+                 "--sws-scaler=fast-bilinear", "--sws-fast=yes"):
         assert flag in vcmd, "视频命令缺少 %s" % flag
     assert "readahead-secs=30" not in vcmd, "预读别贪大（30 秒会把起播卡死）"
     assert vcmd.count("--vo=drm") == 1 and vcmd.count("--vo=fbdev") == 1
@@ -556,7 +557,7 @@ def main():
         updmod.download = lambda url, dest, on_progress=None, should_cancel=None: (on_progress(1.0) if on_progress else None) or fake_deb
         installed = []
         a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
-        vermod.APP_VERSION = "0.2.4"
+        vermod.APP_VERSION = "0.2.5"
 
         def wait_job():
             for _ in range(100):
@@ -640,6 +641,15 @@ def main():
         assert cached, "缩略图没写缓存"
         im2 = imgmod.load_thumb(big, (render.W, render.H))
         assert im2.size == im1.size, "缓存读回来的尺寸不一致"
+
+        # WebP：Pillow 支持时直接解；不支持时走 ffmpeg / dwebp 兜底
+        webp = os.path.join(work, "pic.webp")
+        Image.new("RGB", (1200, 900), (90, 160, 210)).save(webp, "WEBP", quality=80)
+        imw = imgmod.load_thumb(webp, (render.W, render.H))
+        assert imw.size[0] <= render.W and imw.size[1] <= render.H, imw.size
+        if shutil.which("ffmpeg") or shutil.which("dwebp"):
+            ext = imgmod._external_decode(webp, (render.W, render.H))
+            assert ext is not None and ext.size[0] <= render.W, "WebP 外部解码兜底失败"
 
         # EXIF 内嵌缩略图：先垫低清预览（只读文件头），后台再出清晰版
         import struct as _st
