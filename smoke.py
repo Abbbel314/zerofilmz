@@ -6,6 +6,7 @@
 会覆盖：进入目录 / 返回上级 / 排序 / 菜单 / 重命名 / 新建文件夹 / 删除确认 /
 预览图片 / 打开文本 / 下载 / 切换存储位置 / 帮助，逐帧渲染。
 """
+import io
 import os
 import shutil
 import sys
@@ -36,6 +37,19 @@ def frames(a, keys_seq):
         a.handle(k)
         out.append(a.render())
     return out
+
+
+def wait_viewer(a, timeout=6.0):
+    """等后台图片解码完成（tick 收结果），返回是否成功。"""
+    end = time.time() + timeout
+    while time.time() < end:
+        a.tick()
+        if a.viewer_img is not None:
+            return True
+        if a.viewer_status and a.viewer_status != "加载中…":
+            return False
+        time.sleep(0.01)
+    return False
 
 
 def main():
@@ -151,13 +165,19 @@ def main():
     a.cycle_sort(); a.cycle_sort(); a.cycle_sort()
     assert a.sort_mode == "name"
 
-    # 预览第一张图
+    # 预览第一张图（后台解码，tick 收结果；缩略图不超过屏幕尺寸）
     a.switch_root(1)
     a.enter_dir(os.path.join(DEMO, "nas", "pictures", "2024 胶片", "徕卡M6"))
     a.cursor = 0
     a.open_current()
     assert a.mode == "viewer", a.mode
-    a.handle("right"); a.handle("left")
+    assert wait_viewer(a), "图片没加载出来：" + a.viewer_status
+    assert a.viewer_img.size[0] <= render.W and a.viewer_img.size[1] <= render.H, \
+        "预览图没有按屏幕尺寸降采样：%s" % (a.viewer_img.size,)
+    a.handle("right")
+    assert wait_viewer(a), "翻到下一张没加载出来"
+    a.handle("left")
+    assert wait_viewer(a), "翻回上一张没加载出来"
     a.render()
     a.handle("esc")
 
@@ -327,6 +347,46 @@ def main():
     a.play_video(os.path.join(wav_dir, "tone0.wav"))
     assert a.mode in ("browse", "info")
 
+    # 视频命令要带缓存/预读/丢帧参数（NAS 上大文件不卡）
+    vcmd = media.video_command({"player": ""}, "/x/movie.mp4",
+                               mpv="/usr/bin/mpv", ffplay="/usr/bin/ffplay")
+    for flag in ("--cache=yes", "--cache-pause-initial=no", "--framedrop=vo", "-framedrop"):
+        assert flag in vcmd, "视频命令缺少 %s" % flag
+    assert vcmd.count("--vo=drm") == 1 and vcmd.count("--vo=fbdev") == 1
+
+    # 音频播放参数：缓存/预读 + 关封面/字幕扫描
+    aargs = media.audio_mpv_args("/usr/bin/mpv", "/x/song.flac", "/tmp/p.sock")
+    for flag in ("--no-video", "--cache=yes", "--cover-art-auto=no",
+                 "--sub-auto=no", "--audio-file-auto=no"):
+        assert flag in aargs, "音频参数缺少 %s" % flag
+    assert aargs[-1] == "/x/song.flac" and "--mute=yes" not in aargs
+    assert "--mute=yes" in media.audio_mpv_args("/usr/bin/mpv", "/x/a.mp3", "/tmp/p.sock", mute=True)
+
+    # 切歌复用同一个 mpv 进程（IPC loadfile），不重启、不重新起 ffprobe
+    class _FakeProc:
+        def poll(self):
+            return None
+
+    class _FakeIpc:
+        def __init__(self):
+            self.cmds = []
+
+        def cmd(self, *args, **kw):
+            self.cmds.append(args)
+            if args[0] == "get_property" and args[1] == "duration":
+                return 123.0
+            return None
+
+    mp = media.MediaPlayer({"player": ""})
+    mp.mpv = "/usr/bin/mpv"
+    mp.path = "/x/one.flac"
+    mp.proc = _FakeProc()
+    mp.ipc = _FakeIpc()
+    assert mp.play("/x/two.flac"), "IPC 切歌应成功"
+    assert any(c[0] == "loadfile" and c[1] == "/x/two.flac" for c in mp.ipc.cmds), \
+        "切歌没走 IPC loadfile：%s" % (mp.ipc.cmds,)
+    assert mp.duration == 123.0 and mp.path == "/x/two.flac", (mp.duration, mp.path)
+
     # SMB 连接管理（挂载动作打桩，只验证配置与界面流转）
     import fm.smb as smbmod
     old_conf, old_file = smbmod.CONF_DIR, smbmod.SHARES_FILE
@@ -493,7 +553,7 @@ def main():
         updmod.download = lambda url, dest, on_progress=None, should_cancel=None: (on_progress(1.0) if on_progress else None) or fake_deb
         installed = []
         a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
-        vermod.APP_VERSION = "0.2.2"
+        vermod.APP_VERSION = "0.2.3"
 
         def wait_job():
             for _ in range(100):
@@ -563,6 +623,53 @@ def main():
     finally:
         updmod.check, updmod.download = old_check, old_dl
         a._install_local_deb = old_install
+
+    # 图片预览加速：大图降采样 + 缩略图磁盘缓存
+    from fm import imaging as imgmod
+    old_cache_dir = imgmod.CACHE_DIR
+    try:
+        imgmod.CACHE_DIR = os.path.join(work, "thumbs")
+        big = os.path.join(work, "big-photo.jpg")
+        Image.new("RGB", (2400, 1800), (180, 90, 40)).save(big, quality=92)
+        im1 = imgmod.load_thumb(big, (render.W, render.H))
+        assert im1.size[0] <= render.W and im1.size[1] <= render.H, im1.size
+        cached = [n for n in os.listdir(imgmod.CACHE_DIR) if n.endswith(".raw")]
+        assert cached, "缩略图没写缓存"
+        im2 = imgmod.load_thumb(big, (render.W, render.H))
+        assert im2.size == im1.size, "缓存读回来的尺寸不一致"
+
+        # 群晖挂载点里的照片：走服务器缩略图接口（mock 掉网络），并落本地缓存
+        import fm.synodsm as synomod
+        old_shares = smbmod.SHARES_FILE
+        smbmod.SHARES_FILE = os.path.join(work, "shares-syno.json")
+        dsm_mp = os.path.join(work, "nas", "syno")
+        os.makedirs(dsm_mp, exist_ok=True)
+        photo = os.path.join(dsm_mp, "pic.jpg")
+        Image.new("RGB", (800, 600), (10, 120, 200)).save(photo)
+        with open(smbmod.SHARES_FILE, "w", encoding="utf-8") as f:
+            json.dump([{"type": "dsm", "name": "群晖", "host": "nas.local", "port": 5001,
+                        "https": True, "user": "abb", "password": "pw", "path": "photo",
+                        "mountpoint": dsm_mp}], f)
+        calls = []
+        orig_thumb = synomod.DsmClient.get_thumbnail
+        buf = io.BytesIO()
+        Image.new("RGB", (320, 240), (10, 120, 200)).save(buf, format="JPEG")
+
+        def fake_thumb(self, path, size="medium"):
+            calls.append((path, size))
+            return buf.getvalue()
+
+        synomod.DsmClient.get_thumbnail = fake_thumb
+        try:
+            raw = a._syno_thumb(photo)
+            assert raw == buf.getvalue(), "群晖缩略图没取到"
+            assert calls and calls[0][0] == "/photo/pic.jpg", "DSM 路径映射不对：%s" % (calls,)
+        finally:
+            synomod.DsmClient.get_thumbnail = orig_thumb
+            smbmod.SHARES_FILE = old_shares
+        a._dsm_clients.clear()
+    finally:
+        imgmod.CACHE_DIR = old_cache_dir
 
     shutil.rmtree(work, ignore_errors=True)
     print("smoke ok：全部流程通过")

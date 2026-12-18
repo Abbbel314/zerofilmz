@@ -288,6 +288,37 @@ class DsmClient:
         return self._call("SYNO.FileStation.CreateFolder", "create", 2, {
             "folder_path": parent, "name": name, "force_parent": "false"})
 
+    def get_thumbnail(self, path, size="medium"):
+        """取服务器生成的照片缩略图（JPEG 字节）。size: small / medium / large。
+
+        看 NAS 上的大图时不用把几十 MB 原图经 FUSE 拉下来，服务器直接给 320 宽的小图。
+        NAS 没给这张图建索引/缩略图时会报错，由调用方回退本地解码。
+        """
+        q = {"api": "SYNO.FileStation.Thumb", "version": "1", "method": "get",
+             "path": path, "size": size}
+        try:
+            resp = self._open(q, timeout=15)
+            raw = resp.read()
+            ctype = (resp.headers.get("Content-Type") or "").lower()
+        except urllib.error.HTTPError as ex:
+            raise DsmError("缩略图 HTTP %s" % ex.code, code=ex.code)
+        except urllib.error.URLError as ex:
+            raise DsmError("连不上 NAS：%s" % (getattr(ex, "reason", ex),))
+        if "json" in ctype or raw[:1] == b"{":
+            try:
+                data = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                raise DsmError("缩略图返回异常")
+            if not data.get("success"):
+                code = (data.get("error") or {}).get("code")
+                if code in (106, 107, 119):
+                    self.login()
+                    return self.get_thumbnail(path, size)
+                raise DsmError("缩略图接口报错 code=%s" % code, code=code)
+        if not raw:
+            raise DsmError("缩略图为空")
+        return raw
+
 
 def _cli(argv):
     """调试用：python3 synodsm.py host:port user pass [otp] [path]"""

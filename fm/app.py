@@ -1,4 +1,5 @@
 """应用状态机：浏览 / 预览 / 文本 / 菜单 / 对话框 / 进度。"""
+import io
 import os
 import shutil
 import subprocess
@@ -7,7 +8,7 @@ import time
 
 from PIL import Image, ImageDraw
 
-from . import config, fsmodel, media, smb, updater, version
+from . import config, fsmodel, imaging, media, smb, synodsm, updater, version
 from .render import W, H, ROWS
 
 # 输入框允许的字符。必须覆盖 smb.validate 会放行的全部：
@@ -75,6 +76,11 @@ class App:
         self.viewer_status = ""
         self._viewer_list = []
         self._viewer_idx = 0
+        # 图片后台解码：{token, img, err, done}；token 变了旧结果直接丢，翻页不卡界面
+        self._viewer_job = None
+        self._viewer_token = 0
+        self._dsm_clients = {}           # (host, port, user) -> DsmClient，缩略图复用登录会话
+        self._dsm_lock = threading.Lock()
 
         self.text_lines = []
         self.text_scroll = 0
@@ -414,6 +420,7 @@ class App:
     # ---------------------------------------------------------------- 图片
 
     def load_viewer(self):
+        """进入/翻页到某张图：只起后台线程解码，界面先显示「加载中…」。"""
         self.mode = "viewer"
         self.viewer_img = None
         self.viewer_status = "加载中…"
@@ -421,19 +428,101 @@ class App:
         self.viewer_name = name
         self.viewer_counter = "%d/%d" % (self._viewer_idx + 1, len(self._viewer_list))
         full = os.path.join(self.path, name)
-        try:
-            im = Image.open(full)
+        self._viewer_token += 1
+        token = self._viewer_token
+        job = {"token": token, "img": None, "err": None, "done": False}
+        self._viewer_job = job
+        self.dirty = True
+
+        def work():
             try:
-                im.draft("RGB", (640, 400))     # 大图先降采样，省内存
+                job["img"] = self._viewer_load(full)
+            except Exception as ex:
+                job["err"] = str(ex)[:40]
+            finally:
+                job["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _viewer_load(self, full):
+        """解码一张预览图：群晖照片优先用服务器缩略图，其余走本地降采样 + 缓存。"""
+        raw = self._syno_thumb(full)
+        if raw:
+            try:
+                im = Image.open(io.BytesIO(raw))
+                im.load()
+                im = im.convert("RGB")
+                im.thumbnail((W, H), Image.BILINEAR)
+                imaging.store_thumb(full, im)
+                return im
             except Exception:
                 pass
-            im = im.convert("RGB")
-            im.thumbnail((W, H), Image.LANCZOS)
-            self.viewer_img = im
+        return imaging.load_thumb(full, (W, H))
+
+    def _syno_thumb(self, full):
+        """若 full 落在群晖(dsm)挂载点里，返回 DSM 缩略图字节；否则/失败返回 None。"""
+        try:
+            shares = smb.load_shares()
+        except Exception:
+            return None
+        ap = os.path.abspath(full)
+        for sh in shares:
+            if sh.get("type") != "dsm":
+                continue
+            mp = os.path.abspath(os.path.expanduser(smb.mountpoint_of(sh)))
+            if not (ap == mp or ap.startswith(mp + os.sep)):
+                continue
+            rel = ap[len(mp):].replace("\\", "/").lstrip("/")
+            base = (sh.get("path") or "").strip().strip("/")
+            dsm_path = "/" + "/".join([p for p in (base, rel) if p])
+            key = (sh.get("host"), sh.get("port"), sh.get("user"))
+            with self._dsm_lock:
+                client = self._dsm_clients.get(key)
+                if client is None:
+                    client = synodsm.DsmClient(
+                        sh.get("host", ""), sh.get("port") or 0,
+                        sh.get("https", True), sh.get("user", ""),
+                        sh.get("password", ""), otp=sh.get("otp", ""),
+                        device_id=sh.get("device_id", ""))
+                    self._dsm_clients[key] = client
+                try:
+                    return client.get_thumbnail(dsm_path, "medium")
+                except Exception:
+                    self._dsm_clients.pop(key, None)   # 会话/接口有问题，下次重登
+                    return None
+        return None
+
+    def _poll_viewer(self):
+        """tick() 调：收后台解码结果，成功后预加载下一张。"""
+        job = self._viewer_job
+        if not job or not job.get("done"):
+            return
+        self._viewer_job = None
+        if job["token"] != self._viewer_token:
+            return
+        if job["img"] is not None:
+            self.viewer_img = job["img"]
             self.viewer_status = ""
-        except Exception as ex:
-            self.viewer_status = "无法预览：" + str(ex)[:40]
+            self._prefetch_viewer()
+        else:
+            self.viewer_status = "无法预览：" + (job["err"] or "未知错误")
         self.dirty = True
+
+    def _prefetch_viewer(self):
+        """后台预解码下一张，按「下一张」时能直接命中缓存。"""
+        n = len(self._viewer_list)
+        if n < 2:
+            return
+        nxt = self._viewer_list[(self._viewer_idx + 1) % n]
+        full = os.path.join(self.path, nxt)
+
+        def work():
+            try:
+                self._viewer_load(full)
+            except Exception:
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     def viewer_step(self, delta):
         if not self._viewer_list:
@@ -1634,6 +1723,7 @@ class App:
                 self._last_media_tick = time.time()
                 self.dirty = True
         self._poll_update()
+        self._poll_viewer()
         # 长按 ESC 退出倒计时：按住超过 0.25s 才显示，免得轻按闪一下
         fp = getattr(self.kb, "hold_progress", None)
         prog = fp() if fp else None

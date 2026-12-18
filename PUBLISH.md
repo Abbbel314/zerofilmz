@@ -31,7 +31,7 @@
 # 1. 在设备上打 deb（本机 Windows 上打不了，缺 dpkg-deb）
 scp -r ZeroFilmz pi@<设备IP>:~/
 ssh pi@<设备IP>
-cd ~/ZeroFilmz && ./build-deb.sh          # 产出 dist/zerofilmz_0.2.2_arm64.deb
+cd ~/ZeroFilmz && ./build-deb.sh          # 产出 dist/zerofilmz_0.2.3_arm64.deb
 
 # 2. 建仓库并推代码（网页建空仓库即可，不要勾 README）
 git init && git add -A && git commit -m "ZeroFilmz 0.1.1"
@@ -44,8 +44,8 @@ cd AppBuilder && ./czdev login        # 浏览器里点授权
 
 # 4. 回到项目目录发布
 cd /path/to/ZeroFilmz
-/path/to/AppBuilder/czdev bump    --deb dist/zerofilmz_0.2.2_arm64.deb
-/path/to/AppBuilder/czdev publish --deb dist/zerofilmz_0.2.2_arm64.deb
+/path/to/AppBuilder/czdev bump    --deb dist/zerofilmz_0.2.3_arm64.deb
+/path/to/AppBuilder/czdev publish --deb dist/zerofilmz_0.2.3_arm64.deb
 ```
 
 也可以把仓库丢给 AppBuilder 的 GitHub Actions 在线交叉编译，或用网页上传：
@@ -56,7 +56,7 @@ cd /path/to/ZeroFilmz
 设备上先验一遍再录：
 
 ```bash
-sudo apt install --no-install-recommends ./zerofilmz_0.2.2_arm64.deb
+sudo apt install --no-install-recommends ./zerofilmz_0.2.3_arm64.deb
 zerofilmz --probe          # 先确认 framebuffer / 键盘 / 字体 / numpy
 zerofilmz                  # 进界面
 ```

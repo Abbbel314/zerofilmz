@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # 打 .deb（在 Debian/树莓派/WSL 上跑，Windows 原生不行）
-#   ./build-deb.sh          产出 dist/zerofilmz_0.2.2_arm64.deb
+#   ./build-deb.sh          产出 dist/zerofilmz_0.2.3_arm64.deb
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # 版本号单一来源 fm/version.py；环境变量 VERSION 可覆盖
-VERSION="${VERSION:-$(python3 -c 'import sys; sys.path.insert(0,"'"$HERE"'/fm"); from version import APP_VERSION; print(APP_VERSION)' 2>/dev/null || echo 0.2.2)}"
+VERSION="${VERSION:-$(python3 -c 'import sys; sys.path.insert(0,"'"$HERE"'/fm"); from version import APP_VERSION; print(APP_VERSION)' 2>/dev/null || echo 0.2.3)}"
 ARCH="${ARCH:-arm64}"
 NAME="zerofilmz"
 STAGE="$HERE/build/$NAME"

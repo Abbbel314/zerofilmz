@@ -238,15 +238,34 @@ class MediaPlayer:
     # ---------------------------------------------------------------- 播放
 
     def play(self, path):
+        # 已经在播（mpv + IPC 可用）就直接 loadfile 切歌：不重启进程、不重开音频设备，
+        # 切歌从「秒级」降到「百毫秒级」
+        if (self.mpv and self.playing() and self.ipc is not None
+                and self.path and self.path != path):
+            try:
+                self.path = path
+                self.duration = 0.0
+                self.started = time.time()
+                self.paused = False
+                self.paused_total = 0.0
+                self.ipc.cmd("loadfile", path, "replace")
+                self.ipc.cmd("set_property", "pause", False)
+                self._sync_duration()
+                return self.playing()
+            except Exception:
+                pass
         self.stop()
         if not self.available:
             return False
         self.path = path
-        self.duration = self.probe_duration(path)
+        self.duration = 0.0
         try:
             if self.mpv:
-                self._start_mpv(path)
+                self._start_mpv(path)          # 时长优先走 IPC，拿不到再 ffprobe
+                if self.duration <= 0:
+                    self.duration = self.probe_duration(path)
             else:
+                self.duration = self.probe_duration(path)
                 self._start_ffplay(path)
         except Exception:
             self.stop()
@@ -255,6 +274,19 @@ class MediaPlayer:
         self.paused = False
         self.paused_total = 0.0
         return self.playing()
+
+    def _sync_duration(self, tries=25, wait=0.04):
+        """切歌后用 IPC 读时长（省掉每次切歌起一个 ffprobe 子进程）。"""
+        for _ in range(tries):
+            if self.ipc is None or not self.playing():
+                break
+            d = self.ipc.cmd("get_property", "duration")
+            if isinstance(d, (int, float)) and d > 0:
+                self.duration = float(d)
+                return
+            time.sleep(wait)
+        if self.duration <= 0 and self.path:
+            self.duration = self.probe_duration(self.path)
 
     def _start_mpv(self, path):
         if _IS_NT:
@@ -265,11 +297,8 @@ class MediaPlayer:
                 self.cfg.get("_run_dir") or "/tmp", "cpzfm-mpv-%d.sock" % os.getpid())
             self._unlink(self.pipe_path)
 
-        args = [self.mpv, "--no-video", "--no-terminal", "--really-quiet",
-                "--audio-display=no", "--input-ipc-server=" + self.pipe_path]
-        if self.cfg.get("audio_mute"):
-            args.append("--mute=yes")
-        args.append(path)
+        args = audio_mpv_args(self.mpv, path, self.pipe_path,
+                              mute=bool(self.cfg.get("audio_mute")))
         self.proc = subprocess.Popen(args, stdout=DEVNULL, stderr=DEVNULL, **_no_window())
 
         self.ipc = _Ipc(self.pipe_path)
@@ -426,6 +455,20 @@ def _open_proc(proc):
 
 # ---------------------------------------------------------------- 视频
 
+def audio_mpv_args(mpv, path, pipe_path, mute=False):
+    """后台音频播放的 mpv 参数：缓存/预读 + 关掉封面/字幕/脚本扫描（NAS 目录读得慢）。"""
+    args = [mpv, "--no-video", "--no-terminal", "--really-quiet",
+            "--audio-display=no", "--input-ipc-server=" + pipe_path,
+            "--cache=yes", "--cache-pause-initial=no", "--cache-secs=10",
+            "--demuxer-readahead-secs=10", "--demuxer-max-bytes=16MiB",
+            "--cover-art-auto=no", "--sub-auto=no", "--audio-file-auto=no",
+            "--load-scripts=no", "--save-position-on-quit=no"]
+    if mute:
+        args.append("--mute=yes")
+    args.append(path)
+    return args
+
+
 def video_command(cfg, path, mpv=None, ffplay=None):
     """视频交给全屏播放器：mpv(drm) → mpv(fbdev) → ffplay，逐个降级。"""
     tpl = (cfg.get("player") or "").strip()
@@ -434,15 +477,22 @@ def video_command(cfg, path, mpv=None, ffplay=None):
     mpv = mpv or find_binary(cfg, "mpv", "mpv_path")
     chain = []
     if mpv:
-        chain.append('"%s" --fullscreen --really-quiet --no-terminal --hwdec=auto '
-                     '--vo=drm --audio-device=alsa "%s"' % (mpv, path))
+        # 缓存/预读：NAS（FUSE/SMB）上的大文件 mpv 会当成「本地文件」不缓存，
+        # 每读一块都要等网络，起播慢、播着播着卡。强制开 cache 并一次多读点；
+        # cache-pause-initial=no 保证起播不等缓冲；framedrop 让解码跟不上时丢帧保音画同步。
+        # 关脚本/封面/存进度：少扫描文件，起播更快。
+        base = ('"%s" --fullscreen --really-quiet --no-terminal --hwdec=auto '
+                '--cache=yes --cache-pause-initial=no --demuxer-readahead-secs=30 '
+                '--cache-secs=30 --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB '
+                '--framedrop=vo --load-scripts=no --cover-art-auto=no '
+                '--save-position-on-quit=no --audio-device=alsa' % mpv)
+        chain.append(base + ' --vo=drm "%s"' % path)
         # 很多 SPI 小屏只有 fbtft 的 /dev/fb0、没有 /dev/dri，第一档必然失败。
         # 降级这一档也必须带 --hwdec=auto，否则等于用 CPU 软解（1080p 会掉帧）。
-        chain.append('"%s" --fullscreen --really-quiet --no-terminal --hwdec=auto '
-                     '--vo=fbdev --audio-device=alsa "%s"' % (mpv, path))
+        chain.append(base + ' --vo=fbdev "%s"' % path)
     ffplay = ffplay or find_binary(cfg, "ffplay", "ffplay_path")
     if ffplay:
-        chain.append('"%s" -fs -autoexit -loglevel quiet "%s"' % (ffplay, path))
+        chain.append('"%s" -fs -autoexit -framedrop -loglevel quiet "%s"' % (ffplay, path))
     return " || ".join(chain)
 
 
