@@ -36,7 +36,8 @@
   按 `ESC` 回列表继续播，标题栏显示 `♪`
 - **视频**：交给 `mpv --vo=drm --hwdec=auto` 全屏播放（设备有 H.264 硬解），退出后自动回到列表
 - 文本 / Markdown / 字幕 / 代码预览（UTF-8 / GBK 自动识别，按屏滚动）
-- 下载到本机 `~/Download`（带进度条）、重命名、新建文件夹、删除
+- 文件管理：复制 / 剪切 / 粘贴（菜单里，跨本机与 NAS 都行）、下载到本机
+  `~/Downloads`（带进度条）、重命名、新建文件夹、删除
 - **侧载安装 .deb**：把包丢到 NAS，选中它按 `8` →「安装到本机」，走 sudo 免密调
   `/usr/sbin/zerofilmz-deb-install` 装到本机（先校验包元数据 + 架构，只认 arm64/all），
   装完回主页就能看到新 app —— 不用再开电脑 `scp` + `dpkg -i`
@@ -259,7 +260,7 @@ sudo ./install.sh --nas 192.168.1.111 Abbbel
     { "name": "本机", "path": "~" }
   ],
   "appearance": "dark",
-  "download_dir": "~/Download",
+  "download_dir": "~/Downloads",
   "player": "",
   "fb": { "dev": "/dev/fb0", "bits": 0, "byteorder": "bgra" }
 }
@@ -342,7 +343,7 @@ python smoke.py          # 全流程冒烟：进出目录、预览、重命名�
 ## 8. 打包上架（可选）
 
 ```bash
-./build-deb.sh                      # 在 Debian/树莓派/WSL 上跑，产出 dist/zerofilmz_0.1.0_arm64.deb
+./build-deb.sh                      # 在 Debian/树莓派/WSL 上跑，产出 dist/zerofilmz_0.1.1_arm64.deb
 ```
 
 不想开设备也行：`.github/workflows/build-deb.yml` 会在 push 到 `main` 后自动在

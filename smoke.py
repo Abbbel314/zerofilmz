@@ -128,6 +128,58 @@ def main():
     a.handle("enter")
     assert not os.path.exists(os.path.join(a.path, "smoke-test")), "删除失败"
 
+    # 复制 / 剪切 / 粘贴（本机两个目录之间）
+    src_dir = os.path.join(work, "cb-src")
+    dst_dir = os.path.join(work, "cb-dst")
+    os.makedirs(os.path.join(src_dir, "folder", "deep"), exist_ok=True)
+    os.makedirs(dst_dir, exist_ok=True)
+    with open(os.path.join(src_dir, "hello.txt"), "w", encoding="utf-8") as f:
+        f.write("clipboard-test")
+    with open(os.path.join(src_dir, "folder", "deep", "nest.txt"), "w") as f:
+        f.write("nested")
+    # 复制单个文件
+    a.enter_dir(src_dir)
+    for i, e in enumerate(a.entries):
+        if e.name == "hello.txt":
+            a.cursor = i
+            break
+    a.clipboard_set(cut=False)
+    assert a.clipboard and a.clipboard["name"] == "hello.txt", "复制没记进剪贴板"
+    a.enter_dir(dst_dir)
+    a.do_paste()
+    assert os.path.isfile(os.path.join(dst_dir, "hello.txt")), "文件粘贴失败"
+    assert a.clipboard is not None, "复制后剪贴板应保留（可多次粘贴）"
+    # 复制目录树
+    a.enter_dir(src_dir)
+    for i, e in enumerate(a.entries):
+        if e.name == "folder":
+            a.cursor = i
+            break
+    a.clipboard_set(cut=False)
+    a.enter_dir(dst_dir)
+    a.do_paste()
+    assert os.path.isfile(os.path.join(dst_dir, "folder", "deep", "nest.txt")), "目录树复制失败"
+    # 剪切（目录）：粘贴后源应消失、剪贴板清空
+    a.enter_dir(src_dir)
+    for i, e in enumerate(a.entries):
+        if e.name == "folder":
+            a.cursor = i
+            break
+    a.clipboard_set(cut=True)
+    a.enter_dir(dst_dir)
+    a.do_paste()
+    assert not os.path.exists(os.path.join(src_dir, "folder")), "剪切后源没删"
+    assert os.path.isfile(os.path.join(dst_dir, "folder (1)", "deep", "nest.txt")), "剪切粘贴失败"
+    assert a.clipboard is None, "剪切粘贴后应清空剪贴板"
+    # 防自嵌套：把目标目录粘进自己里面要被拒绝
+    a.enter_dir(src_dir)
+    a.clipboard = {"path": src_dir, "name": "cb-src", "cut": False}
+    a.enter_dir(src_dir)
+    os.makedirs(os.path.join(src_dir, "cb-src"), exist_ok=True)
+    a.do_paste()
+    assert a.message and "粘进文件夹自己" in a.message, "目录自嵌套没有被拒绝"
+    shutil.rmtree(os.path.join(src_dir, "cb-src"), ignore_errors=True)
+
     # 下载
     for i, e in enumerate(a.entries):
         if e.kind == "video":

@@ -115,6 +115,10 @@ class App:
         self.info_kind = "file"
         self.info_rows = []
 
+        # 剪贴板：{"path": 源完整路径, "name": 显示名, "cut": True/False}
+        # 只存路径不搬数据，粘贴时才真动手；跨存储位置（本机↔NAS）也能用。
+        self.clipboard = None
+
         self.progress = 0.0
         self.progress_label = ""
 
@@ -514,7 +518,7 @@ class App:
                 self.notify("只能下载文件")
                 return
             full = os.path.join(self.path, e.name)
-        dl = os.path.expanduser(self.cfg.get("download_dir", "~/Download"))
+        dl = os.path.expanduser(self.cfg.get("download_dir", "~/Downloads"))
         try:
             os.makedirs(dl, exist_ok=True)
         except OSError:
@@ -687,6 +691,65 @@ class App:
             self.notify("创建失败：" + str(ex)[:36], "error")
         self.mode = "browse"
 
+    # ---------------------------------------------------------------- 剪贴板
+
+    def clipboard_set(self, cut=False):
+        """记下当前选中项，稍后在别的目录粘贴。只存路径，不立刻搬数据。"""
+        e = self.current()
+        self.mode = "browse"
+        if not e:
+            self.notify("先选中一个文件或文件夹", "error")
+            return
+        src = os.path.join(self.path, e.name)
+        self.clipboard = {"path": src, "name": e.disp, "cut": cut}
+        verb = "剪切" if cut else "复制"
+        self.notify("%s “%s” · 到目标目录选粘贴" %
+                    (verb, e.disp[:14]), "ok", 2.5)
+
+    def do_paste(self):
+        if not self.clipboard:
+            self.notify("剪贴板是空的，先复制或剪切", "error")
+            return
+        src = self.clipboard["path"]
+        name = self.clipboard["name"]
+        if not os.path.exists(src):
+            self.clipboard = None
+            self.notify("源文件已不在了", "error", 3)
+            return
+        dst_dir = os.path.normpath(self.path)
+        dst = fsmodel.unique_path(os.path.join(dst_dir, os.path.basename(src)))
+        if os.path.isdir(src) and not os.path.islink(src):
+            src_abs = os.path.realpath(src)
+            dst_abs = os.path.realpath(dst)
+            if dst_abs == src_abs or dst_abs.startswith(src_abs + os.sep):
+                self.notify("不能粘进文件夹自己里面", "error", 3)
+                return
+        cut = bool(self.clipboard.get("cut"))
+        if cut and os.path.normpath(os.path.dirname(src)) == dst_dir and dst == src:
+            self.notify("就在当前目录", "error")
+            return
+
+        self.mode = "progress"
+        self.progress = 0.0
+        self.progress_label = ("移动 " if cut else "粘贴 ") + name[:18]
+        self.dirty = True
+        self.draw()
+        try:
+            if cut:
+                fsmodel.move_any(src, dst, self._on_progress)
+            else:
+                fsmodel.copy_any(src, dst, self._on_progress)
+        except Exception as ex:
+            self.mode = "browse"
+            self.dirty = True
+            self.notify("粘贴失败：" + str(ex)[:34], "error", 3)
+            return
+        if cut:
+            self.clipboard = None
+        self.mode = "browse"
+        self.reload()
+        self.notify("已%s “%s”" % ("移动" if cut else "粘贴", name[:16]), "ok", 3)
+
     def cycle_sort(self):
         order = ["name", "time", "size"]
         self.sort_mode = order[(order.index(self.sort_mode) + 1) % 3]
@@ -700,6 +763,11 @@ class App:
         self.menu_title = "菜单"
         # 主页按钮固定第一项；网络共享放第三项：不用滚动就能看见
         items = [("回到主页", ""), ("打开", ""), ("网络共享", ""), ("预览", ""), ("下载到本机", "")]
+        # 剪贴板：粘贴项右边显示待粘贴的名字，没内容时显示「空」
+        cb = self.clipboard
+        items.append(("复制", ""))
+        items.append(("剪切", ""))
+        items.append(("粘贴", (cb["name"][:10] if cb else "空")))
         # 选中的是 .deb 才给「安装到本机」，免得对图片按出个没意义的选项
         e = self.current()
         if e and not e.is_dir and fsmodel.is_deb(e.name):
@@ -730,6 +798,13 @@ class App:
         elif label == "下载到本机":
             self.mode = "browse"
             self.download()
+        elif label == "复制":
+            self.clipboard_set(cut=False)
+        elif label == "剪切":
+            self.clipboard_set(cut=True)
+        elif label == "粘贴":
+            self.mode = "browse"
+            self.do_paste()
         elif label == "安装到本机":
             self.ask_deb()
         elif label == "新建文件夹":

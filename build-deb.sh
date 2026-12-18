@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 打 .deb（在 Debian/树莓派/WSL 上跑，Windows 原生不行）
-#   ./build-deb.sh          产出 dist/zerofilmz_0.1.0_arm64.deb
+#   ./build-deb.sh          产出 dist/zerofilmz_0.1.1_arm64.deb
 set -euo pipefail
 
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.1.1}"
 ARCH="${ARCH:-arm64}"
 NAME="zerofilmz"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

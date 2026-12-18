@@ -136,20 +136,76 @@ def unique_path(path):
         n += 1
 
 
-def copy_with_progress(src, dst, on_progress=None, chunk=1 << 20):
-    """复制文件（带进度回调），返回最终路径。"""
-    dst = unique_path(dst)
-    total = os.path.getsize(src) or 1
-    done = 0
+def _stream_copy(src, dst, on_bytes=None, chunk=1 << 20):
+    """按块复制单个文件；on_bytes(本次字节数) 用于累加型进度。"""
     with open(src, "rb") as fi, open(dst, "wb") as fo:
         while True:
             buf = fi.read(chunk)
             if not buf:
                 break
             fo.write(buf)
-            done += len(buf)
-            if on_progress:
-                on_progress(done / total)
+            if on_bytes:
+                on_bytes(len(buf))
+    try:
+        shutil.copystat(src, dst)
+    except OSError:
+        pass
+
+
+def copy_with_progress(src, dst, on_progress=None, chunk=1 << 20):
+    """复制单个文件（带 0..1 进度回调），返回最终路径。"""
+    dst = unique_path(dst)
+    total = os.path.getsize(src) or 1
+    done = 0
+
+    def on_bytes(n):
+        nonlocal done
+        done += n
+        if on_progress:
+            on_progress(done / total)
+
+    _stream_copy(src, dst, on_bytes, chunk)
+    return dst
+
+
+def path_size(path):
+    """文件或整个目录树的字节总数（用于目录复制的总进度）。"""
+    if not os.path.isdir(path) or os.path.islink(path):
+        try:
+            return os.path.getsize(path)
+        except OSError:
+            return 0
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def copy_any(src, dst, on_progress=None, chunk=1 << 20):
+    """复制文件或整个目录树到 dst（dst 是最终目标路径，调用方已 unique）。"""
+    if not os.path.isdir(src) or os.path.islink(src):
+        return copy_with_progress(src, dst, on_progress, chunk)
+    total = path_size(src) or 1
+    done = 0
+    os.makedirs(dst, exist_ok=False)
+
+    def on_bytes(n):
+        nonlocal done
+        done += n
+        if on_progress:
+            on_progress(min(1.0, done / total))
+
+    for root, _dirs, files in os.walk(src):
+        rel = os.path.relpath(root, src)
+        out_dir = dst if rel == "." else os.path.join(dst, rel)
+        os.makedirs(out_dir, exist_ok=True)
+        for f in files:
+            _stream_copy(os.path.join(root, f), os.path.join(out_dir, f),
+                         on_bytes, chunk)
     try:
         shutil.copystat(src, dst)
     except OSError:
@@ -157,7 +213,26 @@ def copy_with_progress(src, dst, on_progress=None, chunk=1 << 20):
     return dst
 
 
+def move_any(src, dst, on_progress=None):
+    """移动文件或目录：同设备 rename 瞬时完成，跨设备回退 复制+删除。"""
+    try:
+        os.rename(src, dst)
+        if on_progress:
+            on_progress(1.0)
+        return dst
+    except OSError:
+        pass
+    copy_any(src, dst, on_progress)
+    remove(src)
+    return dst
+
+
 def remove(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.remove(path)
+
     if os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path)
     else:

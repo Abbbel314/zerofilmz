@@ -50,7 +50,7 @@ DEFAULTS = {
     "appearance": "auto",         # auto=跟随机器主题；也可写死 dark / light
     "accent": "",                 # 留空=用机器主题主色（~/.config/cpz/theme.conf）
     "theme_version": 2,
-    "download_dir": "~/Download",
+    "download_dir": "~/Downloads",
     "player": "",
     "audio_volume": 60,
     "audio_mute": False,
