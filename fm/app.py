@@ -2,11 +2,12 @@
 import os
 import shutil
 import subprocess
+import threading
 import time
 
 from PIL import Image, ImageDraw
 
-from . import config, fsmodel, media, smb
+from . import config, fsmodel, media, smb, updater, version
 from .render import W, H, ROWS
 
 # 输入框允许的字符。必须覆盖 smb.validate 会放行的全部：
@@ -118,6 +119,10 @@ class App:
         # 剪贴板：{"path": 源完整路径, "name": 显示名, "cut": True/False}
         # 只存路径不搬数据，粘贴时才真动手；跨存储位置（本机↔NAS）也能用。
         self.clipboard = None
+
+        # 在线更新：后台线程干活，主线程 tick() 收结果，避免联网卡界面
+        self._update_job = None          # {"kind":..., "state":..., "result":..., "err":...}
+        self._update_info = None         # check 命中的新版本信息
 
         self.progress = 0.0
         self.progress_label = ""
@@ -608,6 +613,24 @@ class App:
         self.dirty = True
         self.draw()
 
+        ok, msg = self._install_local_deb(local)
+        self.mode = "browse"
+        self.dirty = True
+        if ok:
+            try:
+                os.remove(local)
+            except OSError:
+                pass
+            self.notify("已装 " + msg[:26] + "，回主页看", "ok", 4)
+        else:
+            # 包留着，排查时不用再从 NAS 拉一遍
+            self.notify("装失败：" + msg[:34], "error", 5)
+
+    def _install_local_deb(self, local):
+        """调 sudo helper 装一个已在 cache 目录里的 deb，返回 (成功, 文案)。
+
+        do_deb_install 和在线更新共用这一段，保证权限/校验链路只有一份。
+        """
         out = ""
         try:
             p = subprocess.run(["sudo", "-n", "/usr/sbin/zerofilmz-deb-install", local],
@@ -637,17 +660,113 @@ class App:
                 tail = [l.strip() for l in out.splitlines() if l.strip()]
                 err_line = tail[-1] if tail else "没有任何输出"
 
-        self.mode = "browse"
+        return (bool(ok_line) and not err_line), (ok_line or err_line)
+
+    # ---------------------------------------------------------------- 在线更新
+
+    def check_update(self):
+        """菜单「检查更新」：开后台线程查 GitHub Release，不卡界面。"""
+        if self.sim:
+            self.notify("模拟器里不查更新", "error", 3)
+            return
+        if self._update_job and self._update_job.get("state") == "running":
+            self.notify("正在检查，请稍候")
+            return
+        self.mode = "busy"
+        self.busy_label = "检查更新…"
         self.dirty = True
-        if ok_line and not err_line:
+        job = {"kind": "check", "state": "running", "result": None, "err": None}
+        self._update_job = job
+
+        def work():
             try:
-                os.remove(local)
-            except OSError:
-                pass
-            self.notify("已装 " + ok_line[:26] + "，回主页看", "ok", 4)
-        else:
-            # 包留着，排查时不用再从 NAS 拉一遍
-            self.notify("装失败：" + (err_line or "未知错误")[:34], "error", 5)
+                job["result"] = updater.check(version.APP_VERSION)
+            except Exception as ex:
+                job["err"] = str(ex)[:80]
+            finally:
+                job["state"] = "done"
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def start_update(self, info):
+        """确认后：开后台线程下载新 deb 到 cache 目录。"""
+        cache = os.path.join(os.path.expanduser("~"), ".cache", "zerofilmz", "install")
+        self.mode = "progress"
+        self.progress = 0.0
+        self.progress_label = "下载 " + info["version"]
+        self.dirty = True
+        self.draw()
+        job = {"kind": "download", "state": "running", "result": None, "err": None,
+               "path": None}
+        self._update_job = job
+
+        def on_prog(p):
+            job["progress"] = p
+
+        def work():
+            try:
+                path = updater.download(info["url"], cache, on_prog)
+                job["path"] = path
+            except Exception as ex:
+                job["err"] = str(ex)[:80]
+            finally:
+                job["state"] = "done"
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _poll_update(self):
+        """tick() 调：收后台线程结果并推进界面。"""
+        job = self._update_job
+        if not job or job.get("state") != "done":
+            if job and job.get("kind") == "download" and job.get("progress") is not None:
+                self.progress = job["progress"]
+                self.dirty = True
+            return
+        self._update_job = None
+        kind = job.get("kind")
+        if kind == "check":
+            if job["err"]:
+                self.mode = "browse"
+                self.notify("检查失败：" + job["err"], "error", 4)
+            elif not job["result"]:
+                self.mode = "browse"
+                self.notify("已是最新版本 " + version.APP_VERSION, "ok", 3)
+            else:
+                info = job["result"]
+                self._update_info = info
+                size = ("%.1fMB" % (info["size"] / 1048576.0)) if info["size"] else ""
+                self.ask("发现新版本",
+                         ["当前 %s → 新版本 %s" % (version.APP_VERSION, info["version"]),
+                          size + " · 下载后自动安装"],
+                         ["稍后", "更新"],
+                         lambda ok: self.start_update(info) if ok else self._back_to_browse())
+            self.dirty = True
+        elif kind == "download":
+            self.mode = "browse"
+            self.dirty = True
+            if job["err"]:
+                self.notify("下载失败：" + job["err"], "error", 4)
+                return
+            path = job.get("path")
+            if not path or not os.path.isfile(path):
+                self.notify("安装包没找到", "error", 4)
+                return
+            self.mode = "progress"
+            self.progress = 1.0
+            self.progress_label = "安装中，别断电…"
+            self.dirty = True
+            self.draw()
+            ok, msg = self._install_local_deb(path)
+            self.mode = "browse"
+            self.dirty = True
+            if ok:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+                self.notify("已更新到 " + msg[:24], "ok", 5)
+            else:
+                self.notify("更新失败：" + msg[:34], "error", 5)
 
     def do_delete(self):
         e = self.current()
@@ -778,7 +897,8 @@ class App:
             items.append(("安装到本机", ""))
         items += [("新建文件夹", ""), ("重命名", ""), ("删除", ""),
                   ("排序", {"name": "名称", "time": "时间", "size": "大小"}[self.sort_mode]),
-                  ("刷新", ""), ("切换存储位置", "")]
+                  ("刷新", ""), ("切换存储位置", ""),
+                  ("检查更新", version.APP_VERSION)]
         if self.media.playing():
             items.insert(1, ("正在播放", "♪"))
         self.menu_items = items
@@ -835,6 +955,8 @@ class App:
             self.open_roots()
         elif label == "网络共享":
             self.open_smb()
+        elif label == "检查更新":
+            self.check_update()
 
     def _back_to_browse(self):
         self.mode = "browse"
@@ -1421,6 +1543,7 @@ class App:
             elif time.time() - self._last_media_tick > 0.5:
                 self._last_media_tick = time.time()
                 self.dirty = True
+        self._poll_update()
 
     def run(self):
         try:

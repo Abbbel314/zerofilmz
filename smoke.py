@@ -411,6 +411,48 @@ def main():
     a.mode = "help"; a.render()
     a.mode = "browse"
 
+    # 在线更新（全 mock，不发真网络请求）
+    from fm import updater as updmod, version as vermod
+    old_check, old_dl, old_install = updmod.check, updmod.download, a._install_local_deb
+    try:
+        fake_info = {"version": "9.9.9", "tag": "v9.9.9", "url": "https://x/zerofilmz_9.9.9_arm64.deb",
+                     "size": 123456, "notes": []}
+        updmod.check = lambda cur: fake_info
+        fake_deb = os.path.join(work, "zerofilmz_9.9.9_arm64.deb")
+        with open(fake_deb, "wb") as f:
+            f.write(b"fake")
+        updmod.download = lambda url, dest, on_progress=None: (on_progress(1.0) if on_progress else None) or fake_deb
+        installed = []
+        a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
+        vermod.APP_VERSION = "0.2.0"
+
+        def wait_job():
+            for _ in range(100):
+                if a._update_job and a._update_job.get("state") == "done":
+                    return
+                time.sleep(0.02)
+            raise AssertionError("更新线程没结束")
+
+        a.check_update()
+        wait_job(); a.tick()
+        assert a.mode == "confirm" and a.dialog_title == "发现新版本", \
+            "检查更新没弹新版本确认：%s %s" % (a.mode, a.dialog_title)
+        frames(a, ["down", "down"])         # 渲染确认页
+        a.dialog_idx = 1
+        a.handle("enter")                    # 选「更新」
+        wait_job(); a.tick()
+        assert installed and installed[0] == fake_deb, "确认后没走安装链路"
+        assert a.mode == "browse", a.mode
+        assert "已更新到" in a.message, a.message
+
+        # 已是最新版时不弹窗
+        updmod.check = lambda cur: None
+        a.check_update(); wait_job(); a.tick()
+        assert a.mode == "browse" and "已是最新" in a.message, a.message
+    finally:
+        updmod.check, updmod.download = old_check, old_dl
+        a._install_local_deb = old_install
+
     shutil.rmtree(work, ignore_errors=True)
     print("smoke ok：全部流程通过")
 

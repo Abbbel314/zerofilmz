@@ -41,6 +41,9 @@
 - **侧载安装 .deb**：选中 `.deb` 直接按 `Enter` / `4`（或菜单 →「安装到本机」）弹确认，
   走 sudo 免密调 `/usr/sbin/zerofilmz-deb-install` 装到本机（先校验包元数据 + 架构，
   只认 arm64/all），装完回主页就能看到新 app —— 不用再开电脑 `scp` + `dpkg -i`
+- **在线更新**：菜单末项「检查更新」→ 查 GitHub 最新 Release（直连不通自动走 gh-proxy），
+  有新版本就弹确认，确认后后台下载 deb 到 cache 并复用同一套 sudo 安装链路；
+  当前版本显示在菜单该项右侧（版本号来自 `fm/version.py`，打包脚本也读它）
 - 按名称 / 时间 / 大小排序，字母键快速跳转
 
 **做不到（写清楚免得期待落空）**
@@ -50,6 +53,7 @@
 - 没有缩略图墙：1GHz 的 CM0 生成缩略图太慢，列表用类型图标更实在
 - 不支持输入长文本（46 键组合键，重命名够用就行）
 - 侧载只认 `.deb`：`.tar.gz`、AppImage、x86_64 的包一律拒装；装完也不会自动刷新
+- 在线更新依赖设备能出公网（GitHub API 直连不通时会试 gh-proxy.com）；没有网络的机器只能用侧载
   APPLaunch 主页，退出重进才看见新图标；缺依赖时脚本会试一次 `apt-get -f install`，
   离线环境下会直接报缺哪个依赖
 
@@ -343,7 +347,7 @@ python smoke.py          # 全流程冒烟：进出目录、预览、重命名�
 ## 8. 打包上架（可选）
 
 ```bash
-./build-deb.sh                      # 在 Debian/树莓派/WSL 上跑，产出 dist/zerofilmz_0.1.2_arm64.deb
+./build-deb.sh                      # 在 Debian/树莓派/WSL 上跑，产出 dist/zerofilmz_0.2.0_arm64.deb
 ```
 
 不想开设备也行：`.github/workflows/build-deb.yml` 会在 push 到 `main` 后自动在
