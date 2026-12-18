@@ -180,6 +180,21 @@ def main():
     assert a.message and "粘进文件夹自己" in a.message, "目录自嵌套没有被拒绝"
     shutil.rmtree(os.path.join(src_dir, "cb-src"), ignore_errors=True)
 
+    # .deb 回车 / 4 直接弹安装确认（不真装，验证入口）
+    deb_dir = os.path.join(work, "cb-deb")
+    os.makedirs(deb_dir, exist_ok=True)
+    with open(os.path.join(deb_dir, "fake-app_1.0_arm64.deb"), "wb") as f:
+        f.write(b"not-a-real-deb-but-enough-for-entry-test")
+    a.enter_dir(deb_dir)
+    a.cursor = 0
+    for key in ("enter", "4", "right"):
+        a.handle(key)
+        assert a.mode == "confirm" and a.dialog_title == "安装到本机", \
+            "%s 打开 .deb 没有弹安装确认，实际 %s / %s" % (key, a.mode, a.dialog_title)
+        # 取消按钮（默认选中第 0 项）应回到列表
+        a.handle("enter")
+        assert a.mode == "browse", "%s 弹窗后取消没回到列表" % key
+
     # 下载
     for i, e in enumerate(a.entries):
         if e.kind == "video":

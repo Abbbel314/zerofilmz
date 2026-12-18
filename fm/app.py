@@ -286,6 +286,10 @@ class App:
         if e.is_dir:
             self.enter_dir(full)
             return
+        # .deb 不走预览：回车 / 4 / 右键直接弹安装确认，少按一次菜单
+        if fsmodel.is_deb(e.name):
+            self.ask_deb()
+            return
         self.preview(full, e)
 
     def preview(self, full, e):

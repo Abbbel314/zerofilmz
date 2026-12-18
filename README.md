@@ -38,9 +38,9 @@
 - 文本 / Markdown / 字幕 / 代码预览（UTF-8 / GBK 自动识别，按屏滚动）
 - 文件管理：复制 / 剪切 / 粘贴（菜单里，跨本机与 NAS 都行）、下载到本机
   `~/Downloads`（带进度条）、重命名、新建文件夹、删除
-- **侧载安装 .deb**：把包丢到 NAS，选中它按 `8` →「安装到本机」，走 sudo 免密调
-  `/usr/sbin/zerofilmz-deb-install` 装到本机（先校验包元数据 + 架构，只认 arm64/all），
-  装完回主页就能看到新 app —— 不用再开电脑 `scp` + `dpkg -i`
+- **侧载安装 .deb**：选中 `.deb` 直接按 `Enter` / `4`（或菜单 →「安装到本机」）弹确认，
+  走 sudo 免密调 `/usr/sbin/zerofilmz-deb-install` 装到本机（先校验包元数据 + 架构，
+  只认 arm64/all），装完回主页就能看到新 app —— 不用再开电脑 `scp` + `dpkg -i`
 - 按名称 / 时间 / 大小排序，字母键快速跳转
 
 **做不到（写清楚免得期待落空）**
@@ -234,7 +234,7 @@ sudo ./install.sh --nas 192.168.1.111 Abbbel
 | `Z` / `C` | 左 / 右（上一级 / 进入） |
 | `Enter` | 打开 · 确认 |
 | `ESC` | 返回 · 上一级（在根目录则打开存储位置列表） |
-| `4` | 打开 |
+| `4` | 打开；选中 `.deb` 时 = 直接安装 |
 | `5` | 上级 |
 | `6` | 预览（图片 / 文本）；看文本时 = 下翻一屏；**听歌时 = 暂停/继续** |
 | `7` | 下载到本机；看文本时 = 回到开头；**听歌时 = 停止** |
@@ -343,7 +343,7 @@ python smoke.py          # 全流程冒烟：进出目录、预览、重命名�
 ## 8. 打包上架（可选）
 
 ```bash
-./build-deb.sh                      # 在 Debian/树莓派/WSL 上跑，产出 dist/zerofilmz_0.1.1_arm64.deb
+./build-deb.sh                      # 在 Debian/树莓派/WSL 上跑，产出 dist/zerofilmz_0.1.2_arm64.deb
 ```
 
 不想开设备也行：`.github/workflows/build-deb.yml` 会在 push 到 `main` 后自动在
