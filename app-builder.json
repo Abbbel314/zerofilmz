@@ -1,7 +1,7 @@
 {
   "app_name": "ZeroFilmz",
   "package_name": "zerofilmz",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "store": {
     "summary": "Browse photos, video and music on your NAS, and sideload .deb apps.",
     "locales": {

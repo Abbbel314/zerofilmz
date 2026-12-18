@@ -350,14 +350,17 @@ def main():
     # 视频命令要带缓存/预读/丢帧参数（NAS 上大文件不卡）
     vcmd = media.video_command({"player": ""}, "/x/movie.mp4",
                                mpv="/usr/bin/mpv", ffplay="/usr/bin/ffplay")
-    for flag in ("--cache=yes", "--cache-pause-initial=no", "--framedrop=vo", "-framedrop"):
+    for flag in ("--cache=yes", "--cache-pause-initial=no", "--framedrop=vo", "-framedrop",
+                 "--demuxer-readahead-secs=4", "--cache-secs=4",
+                 "--vd-lavc-skiploopfilter=all"):
         assert flag in vcmd, "视频命令缺少 %s" % flag
+    assert "readahead-secs=30" not in vcmd, "预读别贪大（30 秒会把起播卡死）"
     assert vcmd.count("--vo=drm") == 1 and vcmd.count("--vo=fbdev") == 1
 
     # 音频播放参数：缓存/预读 + 关封面/字幕扫描
     aargs = media.audio_mpv_args("/usr/bin/mpv", "/x/song.flac", "/tmp/p.sock")
     for flag in ("--no-video", "--cache=yes", "--cover-art-auto=no",
-                 "--sub-auto=no", "--audio-file-auto=no"):
+                 "--sub-auto=no", "--audio-file-auto=no", "--cache-secs=5"):
         assert flag in aargs, "音频参数缺少 %s" % flag
     assert aargs[-1] == "/x/song.flac" and "--mute=yes" not in aargs
     assert "--mute=yes" in media.audio_mpv_args("/usr/bin/mpv", "/x/a.mp3", "/tmp/p.sock", mute=True)
@@ -553,7 +556,7 @@ def main():
         updmod.download = lambda url, dest, on_progress=None, should_cancel=None: (on_progress(1.0) if on_progress else None) or fake_deb
         installed = []
         a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
-        vermod.APP_VERSION = "0.2.3"
+        vermod.APP_VERSION = "0.2.4"
 
         def wait_job():
             for _ in range(100):
@@ -633,10 +636,50 @@ def main():
         Image.new("RGB", (2400, 1800), (180, 90, 40)).save(big, quality=92)
         im1 = imgmod.load_thumb(big, (render.W, render.H))
         assert im1.size[0] <= render.W and im1.size[1] <= render.H, im1.size
-        cached = [n for n in os.listdir(imgmod.CACHE_DIR) if n.endswith(".raw")]
+        cached = [n for n in os.listdir(imgmod.CACHE_DIR) if n.endswith(".jpg")]
         assert cached, "缩略图没写缓存"
         im2 = imgmod.load_thumb(big, (render.W, render.H))
         assert im2.size == im1.size, "缓存读回来的尺寸不一致"
+
+        # EXIF 内嵌缩略图：先垫低清预览（只读文件头），后台再出清晰版
+        import struct as _st
+
+        def _make_exif_with_thumb(thumb_bytes):
+            ifd0 = 8
+            ifd1 = ifd0 + 6
+            toff = ifd1 + 30
+            out = bytearray()
+            out += b"II*\x00" + _st.pack("<I", ifd0)
+            out += _st.pack("<H", 0) + _st.pack("<I", ifd1)
+            out += _st.pack("<H", 2)
+            out += _st.pack("<HHII", 0x0201, 4, 1, toff)
+            out += _st.pack("<HHII", 0x0202, 4, 1, len(thumb_bytes))
+            out += _st.pack("<I", 0)
+            out += thumb_bytes
+            return bytes(out)
+
+        with_thumb = os.path.join(work, "with-thumb.jpg")
+        Image.new("RGB", (1800, 1400), (60, 140, 90)).save(with_thumb, quality=90)
+        tb = io.BytesIO()
+        Image.new("RGB", (160, 120), (220, 60, 50)).save(tb, "JPEG", quality=85)
+        payload = b"Exif\x00\x00" + _make_exif_with_thumb(tb.getvalue())
+        seg = b"\xff\xe1" + _st.pack(">H", len(payload) + 2) + payload
+        with open(with_thumb, "rb") as f:
+            raw_jpg = f.read()
+        with open(with_thumb, "wb") as f:
+            f.write(raw_jpg[:2] + seg + raw_jpg[2:])
+        pv = imgmod.exif_thumb(with_thumb, (render.W, render.H))
+        assert pv is not None and pv.size == (160, 120), pv and pv.size
+        # 预览阶段：任务还没 done 也先把低清图亮出来
+        jprev = Image.new("RGB", (160, 120), (1, 2, 3))
+        a._viewer_job = {"token": a._viewer_token, "img": None, "preview": jprev,
+                         "err": None, "done": False}
+        a.viewer_img = None
+        a._poll_viewer()
+        assert a.viewer_img is jprev, "低清预览没有先亮屏"
+        a._viewer_job = None
+        a.viewer_img = None
+        a.viewer_status = ""
 
         # 群晖挂载点里的照片：走服务器缩略图接口（mock 掉网络），并落本地缓存
         import fm.synodsm as synomod

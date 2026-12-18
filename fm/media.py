@@ -459,8 +459,8 @@ def audio_mpv_args(mpv, path, pipe_path, mute=False):
     """后台音频播放的 mpv 参数：缓存/预读 + 关掉封面/字幕/脚本扫描（NAS 目录读得慢）。"""
     args = [mpv, "--no-video", "--no-terminal", "--really-quiet",
             "--audio-display=no", "--input-ipc-server=" + pipe_path,
-            "--cache=yes", "--cache-pause-initial=no", "--cache-secs=10",
-            "--demuxer-readahead-secs=10", "--demuxer-max-bytes=16MiB",
+            "--cache=yes", "--cache-pause-initial=no", "--cache-secs=5",
+            "--demuxer-readahead-secs=5", "--demuxer-max-bytes=8MiB",
             "--cover-art-auto=no", "--sub-auto=no", "--audio-file-auto=no",
             "--load-scripts=no", "--save-position-on-quit=no"]
     if mute:
@@ -478,13 +478,15 @@ def video_command(cfg, path, mpv=None, ffplay=None):
     chain = []
     if mpv:
         # 缓存/预读：NAS（FUSE/SMB）上的大文件 mpv 会当成「本地文件」不缓存，
-        # 每读一块都要等网络，起播慢、播着播着卡。强制开 cache 并一次多读点；
-        # cache-pause-initial=no 保证起播不等缓冲；framedrop 让解码跟不上时丢帧保音画同步。
-        # 关脚本/封面/存进度：少扫描文件，起播更快。
+        # 每读一块都要等网络。开 cache 但预读别贪大（30s/32MiB 会把起播卡死），
+        # 4 秒/6MiB 刚刚好；cache-pause-initial=no 保证起播不等缓冲。
+        # framedrop 让解码跟不上时丢帧保音画同步；skiploopfilter 给软解的
+        # 4K/HEVC 减负（硬解时无效，320 屏画质损失看不出来）。
         base = ('"%s" --fullscreen --really-quiet --no-terminal --hwdec=auto '
-                '--cache=yes --cache-pause-initial=no --demuxer-readahead-secs=30 '
-                '--cache-secs=30 --demuxer-max-bytes=32MiB --demuxer-max-back-bytes=8MiB '
-                '--framedrop=vo --load-scripts=no --cover-art-auto=no '
+                '--cache=yes --cache-pause-initial=no --demuxer-readahead-secs=4 '
+                '--cache-secs=4 --demuxer-max-bytes=6MiB --demuxer-max-back-bytes=1MiB '
+                '--vd-lavc-skiploopfilter=all --framedrop=vo '
+                '--load-scripts=no --cover-art-auto=no '
                 '--save-position-on-quit=no --audio-device=alsa' % mpv)
         chain.append(base + ' --vo=drm "%s"' % path)
         # 很多 SPI 小屏只有 fbtft 的 /dev/fb0、没有 /dev/dri，第一档必然失败。

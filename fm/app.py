@@ -420,7 +420,7 @@ class App:
     # ---------------------------------------------------------------- 图片
 
     def load_viewer(self):
-        """进入/翻页到某张图：只起后台线程解码，界面先显示「加载中…」。"""
+        """进入/翻页到某张图：后台线程解码；缓存/EXIF 缩略图能先垫一张低清预览。"""
         self.mode = "viewer"
         self.viewer_img = None
         self.viewer_status = "加载中…"
@@ -430,13 +430,18 @@ class App:
         full = os.path.join(self.path, name)
         self._viewer_token += 1
         token = self._viewer_token
-        job = {"token": token, "img": None, "err": None, "done": False}
+        job = {"token": token, "img": None, "preview": None, "err": None, "done": False}
         self._viewer_job = job
         self.dirty = True
 
         def work():
             try:
-                job["img"] = self._viewer_load(full)
+                hit = imaging.cached_thumb(full, (W, H))
+                if hit is None:
+                    # 首次打开：先抠 JPEG 内嵌 EXIF 缩略图（只读文件头，快）垫屏
+                    job["preview"] = imaging.exif_thumb(full, (W, H))
+                    hit = self._viewer_full(full)
+                job["img"] = hit
             except Exception as ex:
                 job["err"] = str(ex)[:40]
             finally:
@@ -444,15 +449,14 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _viewer_load(self, full):
-        """解码一张预览图：群晖照片优先用服务器缩略图，其余走本地降采样 + 缓存。"""
+    def _viewer_full(self, full):
+        """清晰版：群晖照片优先服务器缩略图，其余走本地降采样 + 缓存。"""
         raw = self._syno_thumb(full)
         if raw:
             try:
                 im = Image.open(io.BytesIO(raw))
                 im.load()
-                im = im.convert("RGB")
-                im.thumbnail((W, H), Image.BILINEAR)
+                im = imaging.fit(im, (W, H))
                 imaging.store_thumb(full, im)
                 return im
             except Exception:
@@ -493,17 +497,24 @@ class App:
         return None
 
     def _poll_viewer(self):
-        """tick() 调：收后台解码结果，成功后预加载下一张。"""
+        """tick() 调：低清预览先亮屏，清晰图到了再替换，成功后预加载下一张。"""
         job = self._viewer_job
-        if not job or not job.get("done"):
+        if not job or job["token"] != self._viewer_token:
+            return
+        if not job.get("done"):
+            if job.get("preview") is not None and self.viewer_img is None:
+                self.viewer_img = job["preview"]
+                self.viewer_status = ""
+                self.dirty = True
             return
         self._viewer_job = None
-        if job["token"] != self._viewer_token:
-            return
         if job["img"] is not None:
             self.viewer_img = job["img"]
             self.viewer_status = ""
             self._prefetch_viewer()
+        elif job.get("preview") is not None:
+            self.viewer_img = job["preview"]
+            self.viewer_status = ""
         else:
             self.viewer_status = "无法预览：" + (job["err"] or "未知错误")
         self.dirty = True
@@ -518,7 +529,8 @@ class App:
 
         def work():
             try:
-                self._viewer_load(full)
+                if imaging.cached_thumb(full, (W, H)) is None:
+                    self._viewer_full(full)
             except Exception:
                 pass
 
