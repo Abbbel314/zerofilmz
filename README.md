@@ -234,7 +234,7 @@ sudo ./install.sh --nas 192.168.1.111 Abbbel
 
 | 键 | 作用 |
 |---|---|
-| `F` / `X` | 上 / 下（也认方向键） |
+| `F` / `X` | 上 / 下（也认方向键）；**在第一个项目按 `F` 直接跳到最底部**（文件列表、菜单都适用） |
 | `Z` / `C` | 左 / 右（上一级 / 进入） |
 | `Enter` | 打开 · 确认 |
 | `ESC` | 返回 · 上一级（在根目录则打开存储位置列表） |
@@ -347,7 +347,7 @@ python smoke.py          # 全流程冒烟：进出目录、预览、重命名�
 ## 8. 打包上架（可选）
 
 ```bash
-./build-deb.sh                      # 在 Debian/树莓派/WSL 上跑，产出 dist/zerofilmz_0.2.0_arm64.deb
+./build-deb.sh                      # 在 Debian/树莓派/WSL 上跑，产出 dist/zerofilmz_0.2.1_arm64.deb
 ```
 
 不想开设备也行：`.github/workflows/build-deb.yml` 会在 push 到 `main` 后自动在

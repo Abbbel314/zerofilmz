@@ -1238,7 +1238,11 @@ class App:
 
     def key_browse(self, key):
         if key in ("up", "f"):
-            self.cursor = max(0, self.cursor - 1)
+            # 在第一个文件按上 → 回绕到最后一项（菜单同样处理）
+            if self.cursor == 0 and self.entries:
+                self.cursor = len(self.entries) - 1
+            else:
+                self.cursor = max(0, self.cursor - 1)
             self.ensure_visible()
         elif key in ("down", "x"):
             self.cursor = min(len(self.entries) - 1, self.cursor + 1)
@@ -1279,7 +1283,11 @@ class App:
 
     def key_menu(self, key):
         if key in ("up", "f"):
-            self.menu_idx = max(0, self.menu_idx - 1)
+            # 菜单第一项按上 → 跳到最后一项（「检查更新」），省得逐行挪
+            if self.menu_idx == 0 and self.menu_items:
+                self.menu_idx = len(self.menu_items) - 1
+            else:
+                self.menu_idx = max(0, self.menu_idx - 1)
         elif key in ("down", "x"):
             self.menu_idx = min(len(self.menu_items) - 1, self.menu_idx + 1)
         elif key in ("enter", "4"):

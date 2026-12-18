@@ -771,7 +771,7 @@ class Renderer:
         img, d = self.canvas()
         self.frame(d, "按键说明", [("Esc", "返回")])
         rows = [
-            ("F / X", "上下移动"),
+            ("F / X", "上下·首项F跳底"),
             ("Z / C", "左右 · 翻页切歌"),
             ("Enter", "打开·deb直接装"),
             ("Esc", "返回 · 长按 3 秒退出"),

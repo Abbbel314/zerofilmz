@@ -78,6 +78,24 @@ def main():
     for img in frames(a, ["down", "down", "up", "enter", "esc", "esc"]):
         assert img.size == (320, 170)
 
+    # 回绕：光标在第一个项目时按 F（上）→ 直接跳到最后一项
+    a.switch_root(0)
+    assert len(a.entries) > 1, "需要至少两项来测回绕"
+    a.cursor = 0
+    a.handle("f")
+    assert a.cursor == len(a.entries) - 1, "文件列表首项按 F 应跳到最底部，实际 %d" % a.cursor
+    assert a.scroll == max(0, len(a.entries) - 5), "跳到底后滚动位置没跟上：%d" % a.scroll
+    a.handle("f")
+    assert a.cursor == len(a.entries) - 2, "非首项按 F 应只上移一格"
+    a.cursor = 0
+    a.open_menu()
+    a.menu_idx = 0
+    a.handle("f")
+    assert a.menu_idx == len(a.menu_items) - 1, "菜单首项按 F 应跳到最底部"
+    assert a.menu_scroll + 5 > a.menu_idx, "菜单跳到底后滚动没跟上"
+    a.handle("esc")
+    assert a.mode == "browse"
+
     # 排序
     a.cycle_sort(); a.cycle_sort(); a.cycle_sort()
     assert a.sort_mode == "name"
@@ -424,7 +442,7 @@ def main():
         updmod.download = lambda url, dest, on_progress=None: (on_progress(1.0) if on_progress else None) or fake_deb
         installed = []
         a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
-        vermod.APP_VERSION = "0.2.0"
+        vermod.APP_VERSION = "0.2.1"
 
         def wait_job():
             for _ in range(100):
