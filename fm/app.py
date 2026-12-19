@@ -2,6 +2,7 @@
 import io
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -51,6 +52,7 @@ class App:
         self.audio_name = ""
         self.audio_album = ""
         self.player_line = ""
+        self._video_proc = None       # 视频播放器进程（非阻塞启动，Esc 要能杀掉）
         self._last_media_tick = 0.0
         self._last_clock = ""
 
@@ -74,6 +76,7 @@ class App:
         self.viewer_name = ""
         self.viewer_counter = ""
         self.viewer_status = ""
+        self.viewer_zoom = 1.0        # 图片放大倍率，1.0 = 原图适配屏幕；i / o 调整
         self._viewer_list = []
         self._viewer_idx = 0
         # 图片后台解码：{token, img, err, done}；token 变了旧结果直接丢，翻页不卡界面
@@ -390,16 +393,54 @@ class App:
             self.show_info(self.current(), full)
             return
         self.media.stop()
+        self.stop_video()
         self.mode = "player"
-        self.player_line = "正在启动播放器…"
+        self.player_line = "播放中 · Esc 返回"
         self.dirty = True
         self.draw()
         try:
-            subprocess.call(cmd, shell=True)
+            # 非阻塞启动：主循环要继续读键盘，否则 Esc 永远送不到应用，视频退不出来。
+            # start_new_session 让整条 shell 链（mpv || mpv || ffplay）同属一个进程组，
+            # 退出时 killpg 一次带走，不留全屏播放器占着 /dev/fb0。
+            self._video_proc = subprocess.Popen(
+                cmd, shell=True, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True)
         except Exception as ex:
             self.notify("播放器启动失败：" + str(ex)[:30], "error")
-        self.mode = "browse"
-        self.dirty = True
+            self.mode = "browse"
+            self.dirty = True
+
+    def stop_video(self):
+        """杀掉视频播放器进程组（Esc / 退出应用 / 冒烟测试都走这里）。"""
+        proc = self._video_proc
+        self._video_proc = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                killpg = getattr(os, "killpg", None)
+                if killpg:
+                    try:
+                        killpg(proc.pid, signal.SIGTERM)
+                    except OSError:
+                        proc.terminate()
+                else:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    if killpg:
+                        try:
+                            killpg(proc.pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- 外部播放器
 
@@ -424,6 +465,7 @@ class App:
         self.mode = "viewer"
         self.viewer_img = None
         self.viewer_status = "加载中…"
+        self.viewer_zoom = 1.0       # 每次进图/翻页回到适配屏幕，免得上一张的放大倍率串过来
         name = self._viewer_list[self._viewer_idx]
         self.viewer_name = name
         self.viewer_counter = "%d/%d" % (self._viewer_idx + 1, len(self._viewer_list))
@@ -1342,7 +1384,11 @@ class App:
         elif self.mode == "audio":
             self.key_audio(key)
         elif self.mode == "player":
-            pass
+            # 视频全屏时主循环仍在跑：Esc / 空格 / 5 / q 都能退出播放器回列表
+            if key in ("esc", "5", "q"):
+                self.stop_video()
+                self.mode = "browse"
+                self.dirty = True
         elif self.mode == "info":
             if key in ("esc", "backspace", "left", "5"):
                 self.mode = "browse"
@@ -1610,7 +1656,16 @@ class App:
             self.input_text += key
 
     def key_viewer(self, key):
-        if key in ("left", "up", "z", "f", "4"):
+        if key == "i":
+            # 放大：以画面中心为准，最多 4 倍
+            self.viewer_zoom = min(4.0, round(self.viewer_zoom + 0.5, 2))
+            self.notify("放大 %.1fx" % self.viewer_zoom, "ok", 1.2)
+            self.dirty = True
+        elif key == "o":
+            self.viewer_zoom = max(1.0, round(self.viewer_zoom - 0.5, 2))
+            self.notify("缩小 %.1fx" % self.viewer_zoom, "ok", 1.2)
+            self.dirty = True
+        elif key in ("left", "up", "z", "f", "4"):
             self.viewer_step(-1)
         elif key in ("right", "down", "c", "x", "5"):
             self.viewer_step(1)
@@ -1734,6 +1789,12 @@ class App:
             elif time.time() - self._last_media_tick > 0.5:
                 self._last_media_tick = time.time()
                 self.dirty = True
+        if self.mode == "player" and self._video_proc is not None \
+                and self._video_proc.poll() is not None:
+            # 播放器自己播完退出了，跟随回列表
+            self._video_proc = None
+            self.mode = "browse"
+            self.dirty = True
         self._poll_update()
         self._poll_viewer()
         # 长按 ESC 退出倒计时：按住超过 0.25s 才显示，免得轻按闪一下
@@ -1756,6 +1817,7 @@ class App:
                     self.handle(k)
                     self.dirty = True
         finally:
+            self.stop_video()
             self.media.stop()
             self.disp.close()
             self.kb.close()

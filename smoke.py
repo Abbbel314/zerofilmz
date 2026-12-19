@@ -178,6 +178,21 @@ def main():
     assert wait_viewer(a), "翻到下一张没加载出来"
     a.handle("left")
     assert wait_viewer(a), "翻回上一张没加载出来"
+    # i / o 放大缩小：0.5 一档、1~4 倍，翻页自动复位
+    assert a.viewer_zoom == 1.0
+    for _ in range(3):
+        a.handle("i")
+    assert a.viewer_zoom == 2.5, a.viewer_zoom
+    a.render()                          # 放大渲染不崩
+    for _ in range(10):
+        a.handle("i")
+    assert a.viewer_zoom == 4.0, "放大应有上限"
+    for _ in range(10):
+        a.handle("o")
+    assert a.viewer_zoom == 1.0, "缩小应到 1.0 停住"
+    a.handle("i")
+    a.handle("right")
+    assert wait_viewer(a) and a.viewer_zoom == 1.0, "翻页应复位放大倍率"
     a.render()
     a.handle("esc")
 
@@ -343,9 +358,58 @@ def main():
     else:
         assert a.mode == "browse", "没播放器时应该回到列表"
 
-    # 视频：没有播放器时走信息卡，不崩
+    # 视频：没有播放器时走信息卡，不崩；有播放器时非阻塞启动（等下测退出）
     a.play_video(os.path.join(wav_dir, "tone0.wav"))
-    assert a.mode in ("browse", "info")
+    assert a.mode in ("browse", "info", "player"), a.mode
+    a.stop_video()
+    a.mode = "browse"
+
+    # 视频非阻塞启动 + Esc 能退出（原实现 subprocess.call 阻塞主循环，Esc 根本读不到）
+    old_cmd, old_popen = media.video_command, appmod.subprocess.Popen
+
+    class _FakeVideoProc:
+        def __init__(self):
+            self.polled = None
+            self.terminated = False
+
+        def poll(self):
+            return self.polled
+
+        def wait(self, timeout=None):
+            self.polled = 0
+            return 0
+
+        def terminate(self):
+            self.terminated = True
+            self.polled = 0
+
+        def kill(self):
+            self.terminated = True
+            self.polled = 0
+
+    fake_proc = _FakeVideoProc()
+    media.video_command = lambda *args, **kw: "fakeplayer /x/movie.mp4"
+    appmod.subprocess.Popen = lambda *args, **kw: fake_proc
+    try:
+        a.mode = "browse"
+        a.play_video("/x/movie.mp4")
+        assert a.mode == "player" and a._video_proc is fake_proc, \
+            "视频应非阻塞启动并进入 player 模式：%s" % a.mode
+        a.render()
+        a.handle("esc")                 # 短按 Esc 退出播放器
+        assert a.mode == "browse" and a._video_proc is None, "Esc 没能退出视频"
+        # 播放器自己播完时 tick 自动回列表
+        fake_proc2 = _FakeVideoProc()
+        appmod.subprocess.Popen = lambda *args, **kw: fake_proc2
+        a.play_video("/x/movie.mp4")
+        assert a.mode == "player"
+        fake_proc2.polled = 0
+        a.tick()
+        assert a.mode == "browse" and a._video_proc is None, "播放器结束后应自动回列表"
+    finally:
+        media.video_command, appmod.subprocess.Popen = old_cmd, old_popen
+        a._video_proc = None
+        a.mode = "browse"
 
     # 视频命令要带缓存/预读/丢帧参数（NAS 上大文件不卡）
     vcmd = media.video_command({"player": ""}, "/x/movie.mp4",
@@ -557,7 +621,7 @@ def main():
         updmod.download = lambda url, dest, on_progress=None, should_cancel=None: (on_progress(1.0) if on_progress else None) or fake_deb
         installed = []
         a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
-        vermod.APP_VERSION = "0.2.5"
+        vermod.APP_VERSION = "0.2.6"
 
         def wait_job():
             for _ in range(100):

@@ -607,11 +607,25 @@ class Renderer:
         self._img = img
         if app.viewer_img is not None:
             thumb = app.viewer_img
-            iw, ih = thumb.size
-            img.paste(thumb, ((W - iw) // 2, (H - ih) // 2))
+            zoom = getattr(app, "viewer_zoom", 1.0) or 1.0
+            if zoom > 1.0:
+                # 放大后以画面中心裁剪到屏幕；缩略图本身已是屏幕尺寸，放大用 BILINEAR 够看
+                zw = max(W, int(thumb.width * zoom))
+                zh = max(H, int(thumb.height * zoom))
+                big = thumb.resize((zw, zh), Image.BILINEAR)
+                left = max(0, (zw - W) // 2)
+                top = max(0, (zh - H) // 2)
+                img.paste(big.crop((left, top, left + W, top + H)), (0, 0))
+            else:
+                iw, ih = thumb.size
+                img.paste(thumb, ((W - iw) // 2, (H - ih) // 2))
         else:
             d = ImageDraw.Draw(img)
             self.t(d, (W / 2, H / 2), app.viewer_status or "加载中…", 12, c["disabled"], "mm")
+        d = ImageDraw.Draw(img)
+        zoom = getattr(app, "viewer_zoom", 1.0) or 1.0
+        if zoom > 1.0:
+            self.t(d, (8, 7), "%.1fx" % zoom, 11, c["primary"], "lt", bold=True)
         bar = 20
         shade = Image.new("RGB", (W, bar), (0, 0, 0))
         img.paste(Image.blend(img.crop((0, H - bar, W, H)), shade, 0.55), (0, H - bar))
@@ -802,7 +816,7 @@ class Renderer:
             ("Z / C", "翻页 · 左右"),
             ("Enter", "打开·deb直接装"),
             ("Esc/空格", "返回·长按2秒退出"),
-            ("4 - 8", "底栏动作·6暂停"),
+            ("4-8·i/o", "底栏·看图缩放"),
             ("Tab", "切换存储位置"),
             ("8 菜单", "复制/剪切/粘贴"),
             ("9 / fn+P", "深色 / 浅色"),
