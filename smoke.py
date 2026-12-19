@@ -184,6 +184,26 @@ def main():
         a.handle("i")
     assert a.viewer_zoom == 2.5, a.viewer_zoom
     a.render()                          # 放大渲染不崩
+    # 放大后平移：F/X/Z/C 和方向键移动位置，边界钳在 0..1
+    assert a.viewer_pan_x == 0.5 and a.viewer_pan_y == 0.5
+    a.handle("z")
+    px_after_left = a.viewer_pan_x
+    assert px_after_left < 0.5, "放大后 Z 应左移画面：%s" % a.viewer_pan_x
+    a.handle("left")
+    assert a.viewer_pan_x < px_after_left, "left 也应左移画面"
+    a.handle("f")
+    assert a.viewer_pan_y < 0.5, "放大后 F 应上移画面"
+    a.handle("c"); a.handle("c")
+    assert a.viewer_pan_x > px_after_left, "C 应右移画面"
+    a.handle("x")
+    assert a.viewer_pan_y > 0.0, "X 应下移画面"
+    for _ in range(50):
+        a.handle("right")
+    assert a.viewer_pan_x == 1.0, "平移应钳在边界：%s" % a.viewer_pan_x
+    a.render()                          # 平移到边界渲染不崩
+    a.handle("6")
+    assert a.viewer_zoom == 1.0 and a.viewer_pan_x == 0.5 and a.viewer_pan_y == 0.5, \
+        "6 应复位缩放和位置"
     for _ in range(10):
         a.handle("i")
     assert a.viewer_zoom == 4.0, "放大应有上限"
@@ -191,8 +211,10 @@ def main():
         a.handle("o")
     assert a.viewer_zoom == 1.0, "缩小应到 1.0 停住"
     a.handle("i")
-    a.handle("right")
-    assert wait_viewer(a) and a.viewer_zoom == 1.0, "翻页应复位放大倍率"
+    a.handle("z")                       # 移动后再按 5 翻页，倍率和位置都要复位
+    a.handle("5")
+    assert wait_viewer(a) and a.viewer_zoom == 1.0 and a.viewer_pan_x == 0.5, \
+        "翻页应复位放大和平移"
     a.render()
     a.handle("esc")
 
@@ -621,7 +643,7 @@ def main():
         updmod.download = lambda url, dest, on_progress=None, should_cancel=None: (on_progress(1.0) if on_progress else None) or fake_deb
         installed = []
         a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
-        vermod.APP_VERSION = "0.2.6"
+        vermod.APP_VERSION = "0.2.7"
 
         def wait_job():
             for _ in range(100):

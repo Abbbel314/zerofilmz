@@ -77,6 +77,9 @@ class App:
         self.viewer_counter = ""
         self.viewer_status = ""
         self.viewer_zoom = 1.0        # 图片放大倍率，1.0 = 原图适配屏幕；i / o 调整
+        # 放大时的画面位置，0..1 归一化（0=最左/上，0.5=居中，1=最右/下）
+        self.viewer_pan_x = 0.5
+        self.viewer_pan_y = 0.5
         self._viewer_list = []
         self._viewer_idx = 0
         # 图片后台解码：{token, img, err, done}；token 变了旧结果直接丢，翻页不卡界面
@@ -223,6 +226,8 @@ class App:
         if self.mode == "browse":
             return ["打开", "上级", "预览", "下载", "菜单"]
         if self.mode == "viewer":
+            if self.viewer_zoom > 1.0:
+                return ["上一张", "下一张", "复位", "下载", "返回"]
             return ["上一张", "下一张", "", "下载", "返回"]
         if self.mode == "audio":
             cap = "继续" if self.media.paused else "暂停"
@@ -466,6 +471,8 @@ class App:
         self.viewer_img = None
         self.viewer_status = "加载中…"
         self.viewer_zoom = 1.0       # 每次进图/翻页回到适配屏幕，免得上一张的放大倍率串过来
+        self.viewer_pan_x = 0.5
+        self.viewer_pan_y = 0.5
         name = self._viewer_list[self._viewer_idx]
         self.viewer_name = name
         self.viewer_counter = "%d/%d" % (self._viewer_idx + 1, len(self._viewer_list))
@@ -1655,16 +1662,52 @@ class App:
         elif len(key) == 1 and (key.isalnum() or key in self.input_chars):
             self.input_text += key
 
+    def _viewer_pan_step(self, axis):
+        """放大后一次平移的归一化步长：约 16 屏幕像素。"""
+        im = self.viewer_img
+        if im is None:
+            return 0.1
+        span = (max(0, int(im.width * self.viewer_zoom) - W) if axis == "x"
+                else max(0, int(im.height * self.viewer_zoom) - H))
+        if span <= 0:
+            return 0.0
+        return min(1.0, 16.0 / span)
+
+    def _viewer_move(self, axis, delta):
+        step = self._viewer_pan_step(axis)
+        if not step:
+            return
+        attr = "viewer_pan_" + axis
+        setattr(self, attr, max(0.0, min(1.0, round(getattr(self, attr) + delta * step, 4))))
+        self.dirty = True
+
     def key_viewer(self, key):
         if key == "i":
             # 放大：以画面中心为准，最多 4 倍
             self.viewer_zoom = min(4.0, round(self.viewer_zoom + 0.5, 2))
-            self.notify("放大 %.1fx" % self.viewer_zoom, "ok", 1.2)
+            self.notify("放大 %.1fx · F/X/Z/C 移动" % self.viewer_zoom, "ok", 1.2)
             self.dirty = True
         elif key == "o":
             self.viewer_zoom = max(1.0, round(self.viewer_zoom - 0.5, 2))
+            if self.viewer_zoom == 1.0:
+                self.viewer_pan_x = self.viewer_pan_y = 0.5
             self.notify("缩小 %.1fx" % self.viewer_zoom, "ok", 1.2)
             self.dirty = True
+        elif key == "6":
+            # 放大状态下 6 = 复位缩放和位置（1 倍时 6 空着，不会误触）
+            if self.viewer_zoom > 1.0:
+                self.viewer_zoom = 1.0
+                self.viewer_pan_x = self.viewer_pan_y = 0.5
+                self.notify("已复位", "ok", 1.2)
+                self.dirty = True
+        elif self.viewer_zoom > 1.0 and key in ("left", "z"):
+            self._viewer_move("x", -1)
+        elif self.viewer_zoom > 1.0 and key in ("right", "c"):
+            self._viewer_move("x", 1)
+        elif self.viewer_zoom > 1.0 and key in ("up", "f"):
+            self._viewer_move("y", -1)
+        elif self.viewer_zoom > 1.0 and key in ("down", "x"):
+            self._viewer_move("y", 1)
         elif key in ("left", "up", "z", "f", "4"):
             self.viewer_step(-1)
         elif key in ("right", "down", "c", "x", "5"):

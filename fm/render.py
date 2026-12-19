@@ -613,8 +613,11 @@ class Renderer:
                 zw = max(W, int(thumb.width * zoom))
                 zh = max(H, int(thumb.height * zoom))
                 big = thumb.resize((zw, zh), Image.BILINEAR)
-                left = max(0, (zw - W) // 2)
-                top = max(0, (zh - H) // 2)
+                # pan_x / pan_y 是 0..1 的位置（0.5=居中），按可移动范围换算成裁剪原点
+                px = getattr(app, "viewer_pan_x", 0.5)
+                py = getattr(app, "viewer_pan_y", 0.5)
+                left = max(0, min(zw - W, int((zw - W) * px)))
+                top = max(0, min(zh - H, int((zh - H) * py)))
                 img.paste(big.crop((left, top, left + W, top + H)), (0, 0))
             else:
                 iw, ih = thumb.size
@@ -816,7 +819,7 @@ class Renderer:
             ("Z / C", "翻页 · 左右"),
             ("Enter", "打开·deb直接装"),
             ("Esc/空格", "返回·长按2秒退出"),
-            ("4-8·i/o", "底栏·看图缩放"),
+            ("i/o·F/X/Z/C", "看图缩放·移动"),
             ("Tab", "切换存储位置"),
             ("8 菜单", "复制/剪切/粘贴"),
             ("9 / fn+P", "深色 / 浅色"),
