@@ -184,6 +184,13 @@ def main():
         a.handle("i")
     assert a.viewer_zoom == 2.5, a.viewer_zoom
     a.render()                          # 放大渲染不崩
+    # 等比例缩放：宽高同乘倍率，不能把短边拉满屏幕造成变形（4:3 照片曾横向拉伸）
+    tw, th = a.viewer_img.size
+    for z in (1.2, 1.5, 2.5, 4.0):
+        zw, zh = render.Renderer.zoom_size(tw, th, z)
+        assert abs((zw / zh) - (tw / th)) < 0.02, \
+            "缩放必须等比：%sx%s @%.1f -> %sx%s" % (tw, th, z, zw, zh)
+    a.render()                          # 等比放大渲染不崩
     # 放大后平移：F/X/Z/C 和方向键移动位置，边界钳在 0..1
     assert a.viewer_pan_x == 0.5 and a.viewer_pan_y == 0.5
     a.handle("z")
@@ -643,7 +650,7 @@ def main():
         updmod.download = lambda url, dest, on_progress=None, should_cancel=None: (on_progress(1.0) if on_progress else None) or fake_deb
         installed = []
         a._install_local_deb = lambda p: (installed.append(p), (True, "zerofilmz 9.9.9"))[1]
-        vermod.APP_VERSION = "0.2.7"
+        vermod.APP_VERSION = "0.2.8"
 
         def wait_job():
             for _ in range(100):

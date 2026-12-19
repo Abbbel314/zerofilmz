@@ -601,6 +601,32 @@ class Renderer:
 
     # ---------------------------------------------------------------- 图片
 
+    @staticmethod
+    def zoom_size(w, h, zoom):
+        """等比例放大后的尺寸：宽高同乘倍率，绝不各拉到屏幕尺寸造成变形。"""
+        z = max(1.0, float(zoom or 1.0))
+        return max(1, int(round(w * z))), max(1, int(round(h * z)))
+
+    @staticmethod
+    def _paste_zoom(dst, src, px=0.5, py=0.5):
+        """等比把 src 贴到 dst：超出屏幕的方向按 pan 裁剪，没填满的方向居中留黑边。
+        src 本身已按目标宽高比缩放好，这里只做裁剪/居中，任何时候都不拉伸。"""
+        sw, sh = src.size
+        dw, dh = dst.size
+        if sw > dw:
+            ox = -int((sw - dw) * px)
+        else:
+            ox = (dw - sw) // 2
+        if sh > dh:
+            oy = -int((sh - dh) * py)
+        else:
+            oy = (dh - sh) // 2
+        # src 与 dst 的可见交集（src 坐标）
+        sx0, sy0 = max(0, -ox), max(0, -oy)
+        sx1, sy1 = min(sw, dw - ox), min(sh, dh - oy)
+        if sx1 > sx0 and sy1 > sy0:
+            dst.paste(src.crop((sx0, sy0, sx1, sy1)), (ox + sx0, oy + sy0))
+
     def viewer(self, app):
         c = self.c
         img = Image.new("RGB", (W, H), (0, 0, 0))
@@ -609,16 +635,13 @@ class Renderer:
             thumb = app.viewer_img
             zoom = getattr(app, "viewer_zoom", 1.0) or 1.0
             if zoom > 1.0:
-                # 放大后以画面中心裁剪到屏幕；缩略图本身已是屏幕尺寸，放大用 BILINEAR 够看
-                zw = max(W, int(thumb.width * zoom))
-                zh = max(H, int(thumb.height * zoom))
+                # 等比例放大：宽高同乘倍率，不拉伸。超出屏幕的方向按 pan 裁剪，
+                # 没填满的方向居中留黑边（比如竖图放大时左右会有边）。
+                zw, zh = self.zoom_size(thumb.width, thumb.height, zoom)
                 big = thumb.resize((zw, zh), Image.BILINEAR)
-                # pan_x / pan_y 是 0..1 的位置（0.5=居中），按可移动范围换算成裁剪原点
                 px = getattr(app, "viewer_pan_x", 0.5)
                 py = getattr(app, "viewer_pan_y", 0.5)
-                left = max(0, min(zw - W, int((zw - W) * px)))
-                top = max(0, min(zh - H, int((zh - H) * py)))
-                img.paste(big.crop((left, top, left + W, top + H)), (0, 0))
+                self._paste_zoom(img, big, px, py)
             else:
                 iw, ih = thumb.size
                 img.paste(thumb, ((W - iw) // 2, (H - ih) // 2))

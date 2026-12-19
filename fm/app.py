@@ -10,7 +10,7 @@ import time
 from PIL import Image, ImageDraw
 
 from . import config, fsmodel, imaging, media, smb, synodsm, updater, version
-from .render import W, H, ROWS
+from .render import W, H, ROWS, Renderer
 
 # 输入框允许的字符。必须覆盖 smb.validate 会放行的全部：
 #   NFS 导出路径要 `/`（必须 / 开头）、SMB 子目录要 `/`、Windows 隐藏共享要 `$`、
@@ -1667,8 +1667,9 @@ class App:
         im = self.viewer_img
         if im is None:
             return 0.1
-        span = (max(0, int(im.width * self.viewer_zoom) - W) if axis == "x"
-                else max(0, int(im.height * self.viewer_zoom) - H))
+        # 与 render 等比缩放用同一套尺寸，平移范围才和裁剪范围一致
+        zw, zh = Renderer.zoom_size(im.width, im.height, self.viewer_zoom)
+        span = (max(0, zw - W) if axis == "x" else max(0, zh - H))
         if span <= 0:
             return 0.0
         return min(1.0, 16.0 / span)
